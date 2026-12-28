@@ -151,6 +151,50 @@ pub fn patch_ipc_controller(src: &str, opts: &PatchOptions) -> (String, usize) {
         changes += 1;
     }
 
+    // 5) Prevent GET_REQUEST / POST_REQUEST (OAuth/auth calls) from hanging forever on network error.
+    let get_ipc_end = "                    event.sender.send(IpcConstants.GET_REQUEST, key, null);\n                    throw e;\n                }\n            });";
+    let get_ipc_end_crlf = "                    event.sender.send(IpcConstants.GET_REQUEST, key, null);\r\n                    throw e;\r\n                }\r\n            });";
+    if out.contains(get_ipc_end) {
+        out = out.replace(
+            get_ipc_end,
+            "                    event.sender.send(IpcConstants.GET_REQUEST, key, null);\n                    throw e;\n                }\n            }).catch((err) => {\n                log.error('GET_REQUEST failed: ' + url + ' ' + (err && err.message));\n                if (!event.sender.isDestroyed()) event.sender.send(IpcConstants.GET_REQUEST, key, null);\n            });",
+        );
+        changes += 1;
+    } else if out.contains(get_ipc_end_crlf) {
+        out = out.replace(
+            get_ipc_end_crlf,
+            "                    event.sender.send(IpcConstants.GET_REQUEST, key, null);\r\n                    throw e;\r\n                }\r\n            }).catch((err) => {\r\n                log.error('GET_REQUEST failed: ' + url + ' ' + (err && err.message));\r\n                if (!event.sender.isDestroyed()) event.sender.send(IpcConstants.GET_REQUEST, key, null);\r\n            });",
+        );
+        changes += 1;
+    }
+
+    let post_ipc_end = "                    event.sender.send(IpcConstants.POST_REQUEST, key, null);\n                    throw e;\n                }\n            });";
+    let post_ipc_end_crlf = "                    event.sender.send(IpcConstants.POST_REQUEST, key, null);\r\n                    throw e;\r\n                }\r\n            });";
+    if out.contains(post_ipc_end) {
+        out = out.replace(
+            post_ipc_end,
+            "                    event.sender.send(IpcConstants.POST_REQUEST, key, null);\n                    throw e;\n                }\n            }).catch((err) => {\n                log.error('POST_REQUEST failed: ' + url + ' ' + (err && err.message));\n                if (!event.sender.isDestroyed()) event.sender.send(IpcConstants.POST_REQUEST, key, null);\n            });",
+        );
+        changes += 1;
+    } else if out.contains(post_ipc_end_crlf) {
+        out = out.replace(
+            post_ipc_end_crlf,
+            "                    event.sender.send(IpcConstants.POST_REQUEST, key, null);\r\n                    throw e;\r\n                }\r\n            }).catch((err) => {\r\n                log.error('POST_REQUEST failed: ' + url + ' ' + (err && err.message));\r\n                if (!event.sender.isDestroyed()) event.sender.send(IpcConstants.POST_REQUEST, key, null);\r\n            });",
+        );
+        changes += 1;
+    }
+
+    // 6) Keep SwfFastCache in sync when user clicks "Clear cache" inside Tortuga Game Club.
+    let clear_anchor = "win.webContents.session.clearCache().then(r => {";
+    if let Some(pos) = out.find(clear_anchor) {
+        let insert_at = pos + clear_anchor.len();
+        out.insert_str(
+            insert_at,
+            "\n                    if (global.__turboClearCache) { try { global.__turboClearCache(); } catch (_) {} }",
+        );
+        changes += 1;
+    }
+
     if changes > 0 && !out.contains(IPC_MARKER) {
         out = format!("{IPC_MARKER}\n{out}");
     }
@@ -259,9 +303,6 @@ const http = require("http");
 const URL = require("url");
 const log = require('../Logger');
 
-const turboHttpAgent = new http.Agent({{ keepAlive: true, maxSockets: 8 }});
-const turboHttpsAgent = new https.Agent({{ keepAlive: true, maxSockets: 8 }});
-
 class HttpService {{
     static getRequest(url, params) {{
         return new Promise(function (resolve, reject) {{
@@ -273,14 +314,17 @@ class HttpService {{
             const options = {{
                 host: urlInfo.hostname,
                 port: urlInfo.port,
-                path: (urlInfo.path || '/') + (paramsString ? sep + paramsString : ''),
-                agent: isHttps ? turboHttpsAgent : turboHttpAgent
+                path: (urlInfo.path || '/') + (paramsString ? sep + paramsString : '')
             }};
 
             client.get(options, (resp) => {{
                 const chunks = [];
                 resp.on('data', (chunk) => chunks.push(chunk));
                 resp.on('end', () => resolve(Buffer.concat(chunks)));
+                resp.on('error', (err) => {{
+                    log.info("http response error: " + err.message);
+                    reject(err);
+                }});
             }}).on("error", (err) => {{
                 log.info("http request error: " + err.message);
                 reject(new Error('Network Error ' + JSON.stringify(err)));
@@ -291,7 +335,7 @@ class HttpService {{
     static postRequest(url, params = {{}}, headers = {{}}) {{
         const paramsString = HttpService.toPostData(params || {{}});
         const allHeaders = {{
-            ...headers,
+            ...(headers || {{}}),
             'content-type': 'application/x-www-form-urlencoded'
         }};
         return HttpService.postData(url, paramsString, allHeaders);
@@ -306,8 +350,7 @@ class HttpService {{
             port: urlInfo.port,
             path: urlInfo.path,
             method: 'POST',
-            headers: {{ ...headers }},
-            agent: isHttps ? turboHttpsAgent : turboHttpAgent
+            headers: {{ ...(headers || {{}}) }}
         }};
         return client.request(options, callback);
     }}
@@ -318,6 +361,10 @@ class HttpService {{
                 const chunks = [];
                 resp.on('data', (chunk) => chunks.push(chunk));
                 resp.on('end', () => resolve(Buffer.concat(chunks)));
+                resp.on('error', (err) => {{
+                    log.info("http response error: " + err.message);
+                    reject(err);
+                }});
             }}).on("error", (err) => {{
                 reject(err);
                 log.info("http request error: " + err.message);
@@ -336,6 +383,10 @@ class HttpService {{
                 const chunks = [];
                 resp.on('data', (chunk) => chunks.push(chunk));
                 resp.on('end', () => resolve(Buffer.concat(chunks)));
+                resp.on('error', (err) => {{
+                    log.info("http response error: " + err.message);
+                    reject(err);
+                }});
             }}).on("error", (err) => {{
                 reject(err);
                 log.info("http request error: " + err.message);
@@ -568,6 +619,7 @@ function turboRamPut(file, buf) {
 
 const turboHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
 const turboH2Sessions = new Map();
+const turboH2DisabledOrigins = new Set();
 const turboInFlight = new Map();
 const turboRevalActive = new Set();
 const turboRevalQueue = [];
@@ -963,7 +1015,89 @@ function turboClassifyCache(urlStr) {
     }
 }
 
-function turboFilterReqHeaders(srcHeaders, forH2, forceIdentity) {
+function turboClearCacheNow() {
+    turboRam.clear();
+    turboRamBytes = 0;
+    if (turboCacheIndex) turboCacheIndex.clear();
+    turboMeta = {};
+    turboMetaDirty = false;
+    if (turboMetaTimer) {
+        clearTimeout(turboMetaTimer);
+        turboMetaTimer = null;
+    }
+    const root = turboGetCacheRoot();
+    try {
+        if (fs.existsSync(root)) {
+            if (fs.rmdirSync) {
+                try {
+                    fs.rmdirSync(root, { recursive: true });
+                } catch (_) {
+                    const rmDir = (dir) => {
+                        let ents = [];
+                        try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+                        for (let i = 0; i < ents.length; i++) {
+                            const full = path.join(dir, ents[i].name);
+                            if (ents[i].isDirectory()) rmDir(full);
+                            else { try { fs.unlinkSync(full); } catch (_) {} }
+                        }
+                        try { fs.rmdirSync(dir); } catch (_) {}
+                    };
+                    rmDir(root);
+                }
+            }
+        }
+    } catch (_) {}
+    try { fs.mkdirSync(root, { recursive: true }); } catch (_) {}
+}
+global.__turboClearCache = turboClearCacheNow;
+
+function turboMakeOnceCallback(callback) {
+    let called = false;
+    return (resp) => {
+        if (called) return;
+        called = true;
+        callback(resp);
+    };
+}
+
+function turboNetErrorCode(err) {
+    const c = err && err.code;
+    if (typeof c === 'number') return c;
+    if (c === 'ENOENT') return -6;
+    if (c === 'ENOTFOUND' || c === 'EAI_AGAIN') return -105;
+    if (c === 'ECONNREFUSED') return -102;
+    if (c === 'ECONNRESET' || c === 'EPIPE' || c === 'ECONNABORTED') return -101;
+    if (c === 'ETIMEDOUT' || c === 'ESOCKETTIMEDOUT') return -118;
+    if (c === 'CERT_HAS_EXPIRED' || c === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || c === 'DEPTH_ZERO_SELF_SIGNED_CERT' || c === 'ERR_TLS_CERT_ALTNAME_INVALID') return -200;
+    return -2;
+}
+
+function turboPipeToPassThrough(body) {
+    const out = new PassThrough();
+    let ended = false;
+    body.on('end', () => { ended = true; });
+    body.on('error', () => {
+        ended = true;
+        if (!out.destroyed) out.end();
+    });
+    out.on('close', () => {
+        if (!ended && body && !body.destroyed && typeof body.destroy === 'function') {
+            try { body.destroy(); } catch (_) {}
+        }
+    });
+    body.pipe(out);
+    return out;
+}
+
+const TURBO_HOP_BY_HOP = new Set([
+    'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'proxy-connection', 'te', 'trailers', 'transfer-encoding', 'upgrade'
+]);
+const TURBO_CONDITIONAL_REQ = new Set([
+    'if-none-match', 'if-modified-since', 'if-range', 'range', 'cache-control', 'pragma'
+]);
+
+function turboFilterReqHeaders(srcHeaders, keepContentLength, forceIdentity, stripConditional) {
     const out = {};
     if (srcHeaders && typeof srcHeaders === 'object') {
         const keys = Object.keys(srcHeaders);
@@ -971,9 +1105,9 @@ function turboFilterReqHeaders(srcHeaders, forH2, forceIdentity) {
             const k = keys[i];
             const lk = k.toLowerCase();
             if (lk.startsWith(':')) continue;
-            if (forH2 && (lk === 'host' || lk === 'connection' || lk === 'keep-alive' || lk === 'proxy-connection' || lk === 'transfer-encoding' || lk === 'upgrade')) {
-                continue;
-            }
+            if (lk === 'host' || lk === 'expect' || TURBO_HOP_BY_HOP.has(lk)) continue;
+            if (!keepContentLength && lk === 'content-length') continue;
+            if (stripConditional && TURBO_CONDITIONAL_REQ.has(lk)) continue;
             if (forceIdentity && lk === 'accept-encoding') continue;
             out[lk] = srcHeaders[k];
         }
@@ -990,14 +1124,29 @@ function turboCopyRespHeaders(headers) {
     const keys = Object.keys(headers);
     for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
-        if (!k.startsWith(':')) {
-            out[k] = headers[k];
-        }
+        const lk = k.toLowerCase();
+        if (lk.startsWith(':') || TURBO_HOP_BY_HOP.has(lk)) continue;
+        out[k] = headers[k];
     }
     return out;
 }
 
-function turboServeFromDisk(entry, size, callback) {
+function turboFallbackToNetwork(entry, urlStr, reqHeaders, safeCb) {
+    turboRamDrop(entry.file);
+    if (turboCacheIndex) turboCacheIndex.delete(entry.file);
+    if (turboInFlight.has(entry.file)) {
+        const fwdHeaders = turboFilterReqHeaders(reqHeaders, false, false, false);
+        turboFetchHttps(urlStr, fwdHeaders, (code, headers, body) => {
+            safeCb({ statusCode: code, headers: headers, data: turboPipeToPassThrough(body) });
+        }, (err) => {
+            safeCb({ error: turboNetErrorCode(err) });
+        }, true);
+        return;
+    }
+    turboStreamAndCache(entry, urlStr, reqHeaders, safeCb, 0);
+}
+
+function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
     const hdrs = {
         'content-type': turboMimeFor(entry.file),
         'content-length': String(size),
@@ -1009,35 +1158,50 @@ function turboServeFromDisk(entry, size, callback) {
         turboRam.set(entry.file, hot);
         const mem = new PassThrough();
         mem.end(hot);
-        callback({ statusCode: 200, headers: hdrs, data: mem });
+        safeCb({ statusCode: 200, headers: hdrs, data: mem });
         return;
     }
     if (size > 0 && size <= TURBO_RAM_MAX_FILE) {
         fs.readFile(entry.file, (err, buf) => {
             if (err || buf.length !== size) {
-                if (turboCacheIndex) turboCacheIndex.delete(entry.file);
-                callback({ error: -6 });
+                if (urlStr) {
+                    turboFallbackToNetwork(entry, urlStr, reqHeaders, safeCb);
+                } else {
+                    turboRamDrop(entry.file);
+                    if (turboCacheIndex) turboCacheIndex.delete(entry.file);
+                    safeCb({ error: -6 });
+                }
                 return;
             }
             turboRamPut(entry.file, buf);
             const mem = new PassThrough();
             mem.end(buf);
-            callback({ statusCode: 200, headers: hdrs, data: mem });
+            safeCb({ statusCode: 200, headers: hdrs, data: mem });
         });
         return;
     }
     const stream = fs.createReadStream(entry.file, { highWaterMark: turboHwmFor(size) });
-    stream.on('error', () => {
-        if (turboCacheIndex) turboCacheIndex.delete(entry.file);
+    let opened = false;
+    stream.once('open', () => {
+        opened = true;
+        safeCb({
+            statusCode: 200,
+            headers: hdrs,
+            data: stream
+        });
     });
-    callback({
-        statusCode: 200,
-        headers: {
-            'content-type': turboMimeFor(entry.file),
-            'content-length': String(size),
-            'access-control-allow-origin': '*'
-        },
-        data: stream
+    stream.once('error', () => {
+        if (!opened) {
+            if (urlStr) {
+                turboFallbackToNetwork(entry, urlStr, reqHeaders, safeCb);
+            } else {
+                turboRamDrop(entry.file);
+                if (turboCacheIndex) turboCacheIndex.delete(entry.file);
+                safeCb({ error: -6 });
+            }
+        } else {
+            if (turboCacheIndex) turboCacheIndex.delete(entry.file);
+        }
     });
 }
 
@@ -1053,7 +1217,7 @@ function turboUpdateMeta(entry, headers, size) {
 }
 
 function turboGetH2Session(origin) {
-    if (!TURBO_USE_HTTP2 || !turboHttp2) return null;
+    if (!TURBO_USE_HTTP2 || !turboHttp2 || turboH2DisabledOrigins.has(origin)) return null;
     let sess = turboH2Sessions.get(origin);
     if (sess && !sess.closed && !sess.destroyed) return sess;
     try {
@@ -1064,18 +1228,23 @@ function turboGetH2Session(origin) {
                 turboH2Sessions.delete(origin);
             }
         };
-        sess.on('error', drop);
+        sess.on('error', () => {
+            turboH2DisabledOrigins.add(origin);
+            drop();
+        });
         sess.on('close', drop);
         sess.on('goaway', drop);
         turboH2Sessions.set(origin, sess);
         return sess;
     } catch (_) {
+        turboH2DisabledOrigins.add(origin);
         return null;
     }
 }
 
-function turboFetchHttps(urlStr, reqHeaders, onResponse, onError) {
+function turboFetchHttps(urlStr, reqHeaders, onResponse, onError, allowRetry) {
     const parsed = URL.parse(urlStr);
+    const useAgent = allowRetry !== false ? turboHttpsAgent : false;
     const opts = {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
@@ -1083,43 +1252,88 @@ function turboFetchHttps(urlStr, reqHeaders, onResponse, onError) {
         path: parsed.path,
         method: 'GET',
         headers: reqHeaders,
-        agent: turboHttpsAgent
+        agent: useAgent
     };
+    let done = false;
+    let responded = false;
     const req = https.request(opts, (resp) => {
+        if (done) {
+            resp.resume();
+            return;
+        }
+        responded = true;
+        done = true;
+        req.setTimeout(0);
         onResponse(resp.statusCode, turboCopyRespHeaders(resp.headers), resp, () => resp.complete);
     });
-    req.on('error', onError);
+    req.setTimeout(20000, () => {
+        if (!responded) {
+            const err = new Error('Request timeout');
+            err.code = 'ETIMEDOUT';
+            try { req.destroy(err); } catch (_) {}
+        }
+    });
+    req.on('error', (err) => {
+        if (done || responded) return;
+        done = true;
+        // Retry once on a fresh socket if a pooled keep-alive socket went stale.
+        if (useAgent !== false) {
+            turboFetchHttps(urlStr, reqHeaders, onResponse, onError, false);
+            return;
+        }
+        onError(err);
+    });
     req.end();
 }
 
 function turboFetchWithH2Fallback(urlStr, reqHeaders, useH2, onResponse, onError) {
     if (!useH2 || !TURBO_USE_HTTP2 || !turboHttp2) {
-        turboFetchHttps(urlStr, reqHeaders, onResponse, onError);
+        turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
         return;
     }
     const parsed = URL.parse(urlStr);
     const origin = parsed.protocol + '//' + parsed.host;
+    if (turboH2DisabledOrigins.has(origin)) {
+        turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
+        return;
+    }
     const sess = turboGetH2Session(origin);
     if (!sess) {
-        turboFetchHttps(urlStr, reqHeaders, onResponse, onError);
+        turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
         return;
     }
     let responded = false;
     let fellBack = false;
+    let timer = null;
     let h2Req;
+    const fallback = () => {
+        if (responded || fellBack) return;
+        fellBack = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        turboH2DisabledOrigins.add(origin);
+        try { if (h2Req && !h2Req.destroyed) h2Req.destroy(); } catch (_) {}
+        turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
+    };
     try {
         const h2Headers = Object.assign(
             { ':path': parsed.path || '/', ':method': 'GET' },
-            turboFilterReqHeaders(reqHeaders, true, false)
+            turboFilterReqHeaders(reqHeaders, false, false, false)
         );
         h2Req = sess.request(h2Headers);
     } catch (_) {
-        turboFetchHttps(urlStr, reqHeaders, onResponse, onError);
+        fallback();
         return;
     }
+    timer = setTimeout(fallback, 10000);
+    if (timer.unref) timer.unref();
 
     h2Req.on('response', (headers) => {
+        if (responded || fellBack) {
+            try { h2Req.destroy(); } catch (_) {}
+            return;
+        }
         responded = true;
+        if (timer) { clearTimeout(timer); timer = null; }
         const statusCode = headers[':status'] || 200;
         let endedClean = false;
         let aborted = false;
@@ -1127,13 +1341,9 @@ function turboFetchWithH2Fallback(urlStr, reqHeaders, useH2, onResponse, onError
         h2Req.on('end', () => { endedClean = true; });
         onResponse(statusCode, turboCopyRespHeaders(headers), h2Req, () => endedClean && !aborted);
     });
-    h2Req.on('error', (err) => {
-        if (!responded && !fellBack) {
-            fellBack = true;
-            turboFetchHttps(urlStr, reqHeaders, onResponse, onError);
-        } else if (!responded) {
-            onError(err);
-        }
+    h2Req.on('error', fallback);
+    h2Req.on('close', () => {
+        if (!responded && !fellBack) fallback();
     });
     h2Req.end();
 }
@@ -1275,8 +1485,9 @@ function turboRunBackgroundHead(entry, urlStr) {
 }
 
 function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) {
+    const safeCb = turboMakeOnceCallback(callback);
     turboInFlight.set(entry.file, []);
-    const cleanHeaders = turboFilterReqHeaders(reqHeaders, false, true);
+    const cleanHeaders = turboFilterReqHeaders(reqHeaders, false, true, true);
     if (entry.tier === 'revalidate' && fallbackSize > 0) {
         const prev = turboMeta[entry.rel];
         if (prev && prev.e) cleanHeaders['if-none-match'] = prev.e;
@@ -1290,7 +1501,7 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
             turboUpdateMeta(entry, respHeaders, fallbackSize);
             turboFinishInFlight(entry.file, true);
             responded = true;
-            turboServeFromDisk(entry, fallbackSize, callback);
+            turboServeFromDisk(entry, fallbackSize, safeCb, urlStr, reqHeaders);
             return;
         }
 
@@ -1317,14 +1528,14 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
         }
 
         body.on('data', (chunk) => {
-            data.push(chunk);
+            if (!data.destroyed) data.push(chunk);
             if (fileStream) {
                 writtenBytes += chunk.length;
                 fileStream.write(chunk);
             }
         });
         body.on('end', () => {
-            data.push(null);
+            if (!data.destroyed) data.push(null);
             if (fileStream && tmpFile) {
                 const finalTmp = tmpFile;
                 const ok = isClean() && writtenBytes > 0 && (expectedLen === 0 || writtenBytes === expectedLen);
@@ -1352,7 +1563,7 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
             }
         });
         body.on('error', () => {
-            data.push(null);
+            if (!data.destroyed) data.push(null);
             if (fileStream && tmpFile) {
                 try { fileStream.destroy(); } catch (_) {}
                 try { fs.unlinkSync(tmpFile); } catch (_) {}
@@ -1361,7 +1572,7 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
         });
 
         responded = true;
-        callback({
+        safeCb({
             statusCode: statusCode,
             headers: respHeaders,
             data: data
@@ -1373,10 +1584,10 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
         turboFinishInFlight(entry.file, false);
         if (responded) return;
         if (fallbackSize > 0) {
-            turboServeFromDisk(entry, fallbackSize, callback);
+            turboServeFromDisk(entry, fallbackSize, safeCb, urlStr, reqHeaders);
             return;
         }
-        callback({ error: err.code || -2 });
+        safeCb({ error: turboNetErrorCode(err) });
         log.error('GET | ' + urlStr + ' | Error: ' + err.code + ' ' + err.message);
     });
 }
@@ -1385,6 +1596,7 @@ function reimplementProtocols() {
     const cacheIndex = turboEnsureIndex();
 
     protocol.interceptStreamProtocol('https', (request, callback) => {
+        const safeCb = turboMakeOnceCallback(callback);
         if (request.url.startsWith('https://tgc.el/closeBillingWindow')) {
             IpcController.instance().closeBillingWindow();
             return;
@@ -1395,19 +1607,20 @@ function reimplementProtocols() {
                 if (TURBO_DEAD_URLS.has(request.url.split('?')[0])) {
                     const empty = new PassThrough();
                     empty.end();
-                    callback({ statusCode: 404, headers: { 'content-length': '0' }, data: empty });
+                    safeCb({ statusCode: 404, headers: { 'content-length': '0' }, data: empty });
                     return;
                 }
 
-                const entry = turboClassifyCache(request.url);
+                const hasRange = request.headers && (request.headers['range'] || request.headers['Range']);
+                const entry = hasRange ? null : turboClassifyCache(request.url);
                 if (entry) {
                     const cachedSize = cacheIndex.get(entry.file) || 0;
                     if (cachedSize > 0 && entry.tier === 'immutable') {
-                        turboServeFromDisk(entry, cachedSize, callback);
+                        turboServeFromDisk(entry, cachedSize, safeCb, request.url, request.headers);
                         return;
                     }
                     if (cachedSize > 0 && entry.tier === 'swr') {
-                        turboServeFromDisk(entry, cachedSize, callback);
+                        turboServeFromDisk(entry, cachedSize, safeCb, request.url, request.headers);
                         turboEnqueueRevalidate(entry, request.url);
                         return;
                     }
@@ -1415,57 +1628,56 @@ function reimplementProtocols() {
                         turboInFlight.get(entry.file).push((ok) => {
                             const sz = ok ? (cacheIndex.get(entry.file) || 0) : 0;
                             if (sz > 0) {
-                                turboServeFromDisk(entry, sz, callback);
+                                turboServeFromDisk(entry, sz, safeCb, request.url, request.headers);
                             } else {
-                                const fwdHeaders = turboFilterReqHeaders(request.headers, false, false);
+                                const fwdHeaders = turboFilterReqHeaders(request.headers, false, false, false);
                                 turboFetchHttps(request.url, fwdHeaders, (code, headers, body) => {
-                                    callback({ statusCode: code, headers: headers, data: body });
-                                }, (err) => callback({ error: err.code || -2 }));
+                                    safeCb({ statusCode: code, headers: headers, data: turboPipeToPassThrough(body) });
+                                }, (err) => safeCb({ error: turboNetErrorCode(err) }), true);
                             }
                         });
                         return;
                     }
-                    turboStreamAndCache(entry, request.url, request.headers, callback, cachedSize);
+                    turboStreamAndCache(entry, request.url, request.headers, safeCb, cachedSize);
                     return;
                 }
 
-                // Non-cached GET: preserve request headers and reuse keep-alive agent.
-                const fwdHeaders = turboFilterReqHeaders(request.headers, false, false);
+                // Non-cached GET: strip hop-by-hop headers, wrap in PassThrough, retry stale sockets once.
+                const fwdHeaders = turboFilterReqHeaders(request.headers, false, false, false);
                 turboFetchHttps(request.url, fwdHeaders, (statusCode, respHeaders, body) => {
-                    callback({
+                    safeCb({
                         statusCode: statusCode,
                         headers: respHeaders,
-                        data: body
+                        data: turboPipeToPassThrough(body)
                     });
                     if (statusCode >= 400) {
                         log.error(request.method + ' | ' + request.url + ' | Error: ' + statusCode);
                     }
                 }, (err) => {
-                    callback({ error: err.code || -2 });
+                    safeCb({ error: turboNetErrorCode(err) });
                     log.error(request.method + ' | ' + request.url + ' | Error: ' + err.code + ' ' + err.message);
-                });
+                }, true);
             } else {
                 const urlInfo = URL.parse(request.url);
-                const fwdHeaders = turboFilterReqHeaders(request.headers, false, false);
+                const fwdHeaders = turboFilterReqHeaders(request.headers, true, false, false);
                 const options = {
                     host: urlInfo.hostname,
                     port: urlInfo.port,
                     path: urlInfo.path,
                     method: request.method || 'POST',
-                    headers: fwdHeaders,
-                    agent: turboHttpsAgent
+                    headers: fwdHeaders
                 };
                 const req = https.request(options, (resp) => {
-                    callback({
+                    safeCb({
                         statusCode: resp.statusCode,
                         headers: turboCopyRespHeaders(resp.headers),
-                        data: resp
+                        data: turboPipeToPassThrough(resp)
                     });
                     if (resp.statusCode >= 400) {
                         log.error(request.method + ' | ' + request.url + ' | Error: ' + resp.statusCode + ' ' + resp.statusMessage);
                     }
                 }).on('error', (err) => {
-                    callback({ error: err.code || -2 });
+                    safeCb({ error: turboNetErrorCode(err) });
                     log.error(request.method + ' | ' + request.url + ' | Error: ' + err.code + ' ' + err.message);
                 });
                 if (request && request.uploadData && request.uploadData.length > 0) {
@@ -1500,7 +1712,7 @@ function reimplementProtocols() {
             mime = 'text/css';
         }
 
-        callback({
+        safeCb({
             headers: {
                 'Content-Type': mime
             },

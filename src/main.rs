@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-const VERSION: &str = "0.3.0";
+const VERSION: &str = "0.3.1";
 
 fn print_help() {
     println!("tgc-turbo-patch v{VERSION} — Performance patch for Tortuga Game Club");
@@ -392,7 +392,7 @@ fn run() -> Result<(), String> {
         let (patched, changed) = patcher::patch_http_service(&src);
         if changed {
             overrides.insert("js/net/HttpService.js".to_string(), patched.into_bytes());
-            println!("[OK] Patched js/net/HttpService.js (keepAlive + O(N) Buffer.concat)");
+            println!("[OK] Patched js/net/HttpService.js (O(N) Buffer.concat + resp error handling)");
         }
     }
 
