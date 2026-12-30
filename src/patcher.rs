@@ -5,6 +5,7 @@ pub struct PatchOptions {
     pub keep_updater: bool,
     pub no_http2: bool,
     pub no_auto_priority: bool,
+    pub vk_friends_token: bool,
 }
 
 pub const PATCH_MARKER_PREFIX: &str = "TGC_TURBO_PATCH_";
@@ -471,6 +472,7 @@ pub struct RendererPatchStats {
     pub log_muted: bool,
     pub self_profile_cached: bool,
     pub friends_cached: bool,
+    pub vk_friends_token: bool,
 }
 
 pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, RendererPatchStats) {
@@ -480,6 +482,7 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
         log_muted: false,
         self_profile_cached: false,
         friends_cached: false,
+        vk_friends_token: false,
     };
 
     // 1) Hardware Flash output: wmode -> direct
@@ -524,9 +527,25 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
         stats.self_profile_cached = true;
     }
 
-    // 4) Cache getFriendProfiles() in memory for 2 minutes.
+    // 4) Dual-token mode (`--vk-friends-token`): keep official VK ID (54440519) for TGC login,
+    //    and fetch friends.get / users.get with a separate legacy offline token (7577599).
     let fr_es2015 = "getFriendProfiles(){return this.ensureValidToken().then(()=>this.getFriendProfilesData()).then(t=>this.parseUserProfiles(t.items))}";
-    if out.contains(fr_es2015) {
+    let usr_es2015 = "getUserProfilesData(t){const e=this._apiUrl+\"users.get\",n={user_ids:t.join(\",\"),v:this._apiVersion,access_token:this.getAccessToken(),fields:\"sex,bdate,city,country,nickname,photo_100,email\"};return this.callSocialApi(e,n)}";
+    if opts.vk_friends_token && out.contains(fr_es2015) && out.contains(usr_es2015) {
+        let fr_dual = "getFriendProfiles(){const k=\"tgc_vk_friends_token\";if(this._tgcFr&&Date.now()-this._tgcFrTs<12e4)return Promise.resolve(this._tgcFr);const g=()=>{try{const v=localStorage.getItem(k);if(v)return Promise.resolve(v)}catch(a){}if(this._tgcFrTokP)return this._tgcFrTokP;const u=\"https://oauth.vk.ru/authorize?\"+lm.stringify({state:Math.floor(1e4*Math.random()),response_type:\"token\",client_id:\"7577599\",scope:\"friends,offline\",display:\"popup\",revoke:0,redirect_uri:this._authRedirectUrl});return this._tgcFrTokP=this._ipcService.applyExternalOauth(\"vkOauth\",u).then(r=>{this._tgcFrTokP=null;const e=r&&r[0];if(!e||!e.access_token)throw new Error(\"No friends access_token\");try{localStorage.setItem(k,e.access_token)}catch(a){}return e.access_token},err=>{throw this._tgcFrTokP=null,err}),this._tgcFrTokP};return g().then(tok=>(this._tgcFrTok=tok,this.callSocialApi(this._apiUrl+\"friends.get\",{v:this._apiVersion,access_token:tok,fields:\"sex,bdate,city,country,nickname,photo_100,email\"}).catch(err=>{try{localStorage.removeItem(k)}catch(a){}throw this._tgcFrTok=null,err}))).then(t=>{const e=this.parseUserProfiles(t.items||[]);return this._tgcFr=e,this._tgcFrTs=Date.now(),e})}";
+        let usr_dual = "getUserProfilesData(t){let tok=this._tgcFrTok;if(!tok)try{tok=localStorage.getItem(\"tgc_vk_friends_token\")}catch(a){}const e=this._apiUrl+\"users.get\",n={user_ids:t.join(\",\"),v:this._apiVersion,access_token:tok||this.getAccessToken(),fields:\"sex,bdate,city,country,nickname,photo_100,email\"};return this.callSocialApi(e,n)}";
+        let old_ext = "e.push(\"access_token=\"+t.socialUser.accessToken),e.push(\"auth_token=\"+t.tokenPair.accessToken),e.push(\"auth_token_expire_in=\"+t.tokenPair.accessExpiresIn),e.push(\"auth_token_time_delta=\"+t.timeDelta),e.push(\"tgc_id=\"+t.userId),e.push(\"session_secret_key=\"+t.socialUser.sessionSecretKey),e.push(\"cc=ru\"),e.push(\"locale=ru\"),e.push(\"app_id=\"+t.socialUser.appId)";
+        let new_ext = "e.push(\"access_token=\"+((()=>{try{return localStorage.getItem(\"tgc_vk_friends_token\")}catch(a){return null}})()||t.socialUser.accessToken)),e.push(\"auth_token=\"+t.tokenPair.accessToken),e.push(\"auth_token_expire_in=\"+t.tokenPair.accessExpiresIn),e.push(\"auth_token_time_delta=\"+t.timeDelta),e.push(\"tgc_id=\"+t.userId),e.push(\"session_secret_key=\"+t.socialUser.sessionSecretKey),e.push(\"cc=ru\"),e.push(\"locale=ru\"),e.push(\"app_id=\"+((()=>{try{return localStorage.getItem(\"tgc_vk_friends_token\")}catch(a){return null}})()?\"7577599\":t.socialUser.appId))";
+        let old_bdate = "parseBdate(t){var e=t.split(\".\");";
+        let new_bdate = "parseBdate(t){var e=(t||\"\").split(\".\");";
+        out = out
+            .replace(fr_es2015, fr_dual)
+            .replace(usr_es2015, usr_dual)
+            .replace(old_ext, new_ext)
+            .replace(old_bdate, new_bdate);
+        stats.vk_friends_token = true;
+        stats.friends_cached = true;
+    } else if out.contains(fr_es2015) {
         out = out.replace(
             fr_es2015,
             "getFriendProfiles(){if(this._tgcFr&&Date.now()-this._tgcFrTs<12e4)return Promise.resolve(this._tgcFr);return this.ensureValidToken().then(()=>this.getFriendProfilesData()).then(t=>{const e=this.parseUserProfiles(t.items);return this._tgcFr=e,this._tgcFrTs=Date.now(),e})}",

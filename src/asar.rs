@@ -1,4 +1,4 @@
-use serde_json::Value;
+use crate::json::{self, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -39,7 +39,7 @@ impl AsarArchive {
         let mut json_bytes = vec![0u8; json_len];
         file.read_exact(&mut json_bytes)
             .map_err(|e| format!("Failed to read ASAR header JSON: {e}"))?;
-        let header: Value = serde_json::from_slice(&json_bytes)
+        let header: Value = json::from_slice(&json_bytes)
             .map_err(|e| format!("Failed to parse ASAR header JSON: {e}"))?;
 
         Ok(Self {
@@ -210,7 +210,7 @@ impl AsarArchive {
             });
             for pj_path in pkg_jsons {
                 if let Ok(Some(bytes)) = self.read_file_if_exists(&pj_path) {
-                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Ok(val) = json::from_slice(&bytes) {
                         for sec in ["dependencies", "optionalDependencies"] {
                             if let Some(deps) = val.get(sec).and_then(|v| v.as_object()) {
                                 for dep_name in deps.keys() {
@@ -305,8 +305,7 @@ impl AsarArchive {
             }
         }
 
-        let json_bytes = serde_json::to_vec(&new_header)
-            .map_err(|e| format!("Failed to serialize new ASAR header: {e}"))?;
+        let json_bytes = json::to_vec(&new_header);
         let json_len = json_bytes.len();
         let pad_len = (4 - (json_len % 4)) % 4;
         let padded_len = json_len + pad_len;

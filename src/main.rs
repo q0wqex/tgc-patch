@@ -1,7 +1,9 @@
 mod asar;
-mod gui;
+mod json;
 mod patcher;
 mod platform;
+mod tui;
+mod updater;
 
 use asar::AsarArchive;
 use patcher::PatchOptions;
@@ -11,37 +13,43 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-const VERSION: &str = "0.3.1";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_help() {
-    println!("tgc-turbo-patch v{VERSION} — Performance patch for Tortuga Game Club");
+    println!("tgc-patch v{VERSION} — Optimizations & fixes for Tortuga Game Club");
     println!();
     println!("USAGE:");
-    println!("  tgc-turbo-patch [OPTIONS]");
+    println!("  tgc-patch [OPTIONS]");
     println!();
-    println!("OPTIONS:");
-    println!("  --asar <PATH>        Custom path to Tortuga Game Club app.asar");
-    println!(
-        "  --slim               Strip unused dev node_modules & legacy ES5 bundles from app.asar"
-    );
-    println!("  --keep-dpi           Do not force device-scale-factor=1");
-    println!("  --keep-wmode         Keep wmode=\"transparent\" instead of wmode=\"direct\"");
-    println!("  --keep-launcher      Keep launcher window visible during gameplay");
-    println!("  --keep-updater       Keep 6-minute auto-updater polling");
-    println!("  --no-http2           Use HTTP/1.1 keep-alive instead of HTTP/2 multiplexing");
-    println!("  --no-auto-priority   Disable automatic Pepper Plugin / GPU process priority boost");
-    println!("  --shortcut           Create a direct Avataria desktop shortcut (app=1)");
-    println!("  --close-tgc          Automatically close a running Tortuga Game Club before patching/restoring");
-    println!(
-        "  --gui                Open the graphical interface (default when run without arguments)"
-    );
-    println!("  --cli                Run the default patch in the terminal (no GUI)");
-    println!("  --status             Show current patch status and cache stats");
-    println!(
-        "  --restore            Restore original app.asar from app.asar.bak and revert tweaks"
-    );
-    println!("  --clear-cache        Remove SwfFastCache folder");
-    println!("  -h, --help           Show this help");
+    println!("By default, --cli (-cli) applies ALL recommended optimizations.");
+    println!("Pass --no-<feature> (or -no-<feature>) to exclude specific ones.");
+    println!();
+    println!("MODES:");
+    println!("  --tui, --gui           Open interactive terminal interface (default with no args)");
+    println!("  --cli, -cli            Apply recommended patch in terminal");
+    println!("  --status               Show current patch status and cache stats");
+    println!("  --restore              Restore original app.asar from app.asar.bak and revert tweaks");
+    println!("  --clear-cache          Remove SwfFastCache folder");
+    println!("  --shortcut             Create a direct Avataria desktop shortcut (app=1)");
+    println!("  --check-update         Check GitHub Releases for a newer version");
+    println!("  --update               Download and install the latest version from GitHub");
+    println!("  --asar <PATH>          Custom path to Tortuga Game Club app.asar");
+    println!("  -h, --help             Show this help");
+    println!();
+    println!("DISABLE OPTIONS (all enabled by default):");
+    println!("  --no-slim              Do not strip unused dev node_modules & ES5 bundles");
+    println!("  --no-close-tgc         Do not automatically close running Tortuga Game Club");
+    println!("  --no-wmode             Keep wmode=\"transparent\" instead of wmode=\"direct\"");
+    println!("  --no-http2             Use HTTP/1.1 keep-alive instead of HTTP/2 multiplexing");
+    println!("  --no-auto-priority     Disable automatic Flash / GPU process priority boost");
+    println!("  --no-hide-launcher     Keep launcher window visible during gameplay");
+    println!("  --no-quiet-updater     Keep 6-minute background auto-updater polling");
+    println!("  --no-dpi               Do not force device-scale-factor=1");
+    println!("  --no-vk-friends-token  Do not add separate VK friends token fix");
+    println!();
+    println!("LEGACY ALIASES:");
+    println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
+    println!("  --keep-launcher, --keep-updater");
 }
 
 fn dir_stats(dir: &Path) -> (usize, u64) {
@@ -66,7 +74,7 @@ fn dir_stats(dir: &Path) -> (usize, u64) {
 
 fn read_tgc_version(archive: &mut AsarArchive) -> String {
     if let Ok(Some(bytes)) = archive.read_file_if_exists("package.json") {
-        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if let Ok(val) = json::from_slice(&bytes) {
             if let Some(v) = val.get("version").and_then(|v| v.as_str()) {
                 return v.to_string();
             }
@@ -77,7 +85,7 @@ fn read_tgc_version(archive: &mut AsarArchive) -> String {
 
 fn print_status(asar_path: &Path) {
     let bak_path = asar_path.with_extension("asar.bak");
-    println!("=== tgc-turbo-patch v{VERSION} — Status ===");
+    println!("=== tgc-patch v{VERSION} — Status ===");
     println!("app.asar: {}", asar_path.display());
     if let Ok(size) = fs::metadata(asar_path).map(|m| m.len()) {
         println!("ASAR size: {:.2} MB", size as f64 / 1024.0 / 1024.0);
@@ -167,45 +175,119 @@ fn run() -> Result<(), String> {
     let mut clear_cache = false;
     let mut show_status = false;
     let mut make_shortcut = false;
+    let mut check_update = false;
+    let mut do_update = false;
+    // Recommended-by-default CLI model: all optimizations ON unless excluded with --no-* / -no-*.
+    let mut slim = true;
+    let mut close_tgc = true;
+    let mut vk_friends_token = true;
     let mut keep_dpi = false;
     let mut keep_wmode = false;
     let mut keep_launcher = false;
     let mut keep_updater = false;
     let mut no_http2 = false;
     let mut no_auto_priority = false;
-    let mut slim = false;
-    let mut close_tgc = false;
+    let mut patch_flag_seen = false;
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
-            "--restore" => restore = true,
-            "--clear-cache" => clear_cache = true,
-            "--status" => show_status = true,
-            "--shortcut" => make_shortcut = true,
-            "--keep-dpi" => keep_dpi = true,
-            "--keep-wmode" => keep_wmode = true,
-            "--keep-launcher" => keep_launcher = true,
-            "--keep-updater" => keep_updater = true,
-            "--no-http2" => no_http2 = true,
-            "--no-auto-priority" => no_auto_priority = true,
-            "--slim" => slim = true,
-            "--close-tgc" => close_tgc = true,
-            "--gui" | "--cli" => {}
-            "--asar" => {
+        let raw = args[i].as_str();
+        let norm = raw
+            .strip_prefix("--")
+            .or_else(|| raw.strip_prefix('-'))
+            .unwrap_or(raw);
+        match norm {
+            "restore" => restore = true,
+            "clear-cache" => clear_cache = true,
+            "status" => show_status = true,
+            "shortcut" => make_shortcut = true,
+            "check-update" => check_update = true,
+            "update" => do_update = true,
+            "cli" => patch_flag_seen = true,
+            "tui" | "gui" => {}
+            // Opt-out flags (both `--no-*` and `-no-*`, plus legacy `--keep-*` aliases)
+            "no-slim" => {
+                slim = false;
+                patch_flag_seen = true;
+            }
+            "no-close-tgc" => close_tgc = false,
+            "no-dpi" | "keep-dpi" => {
+                keep_dpi = true;
+                patch_flag_seen = true;
+            }
+            "no-wmode" | "keep-wmode" => {
+                keep_wmode = true;
+                patch_flag_seen = true;
+            }
+            "no-hide-launcher" | "keep-launcher" => {
+                keep_launcher = true;
+                patch_flag_seen = true;
+            }
+            "no-quiet-updater" | "keep-updater" => {
+                keep_updater = true;
+                patch_flag_seen = true;
+            }
+            "no-http2" => {
+                no_http2 = true;
+                patch_flag_seen = true;
+            }
+            "no-auto-priority" => {
+                no_auto_priority = true;
+                patch_flag_seen = true;
+            }
+            "no-vk-friends-token" => {
+                vk_friends_token = false;
+                patch_flag_seen = true;
+            }
+            // Legacy opt-in aliases (kept for backwards compatibility)
+            "slim" => {
+                slim = true;
+                patch_flag_seen = true;
+            }
+            "close-tgc" => close_tgc = true,
+            "vk-friends-token" => {
+                vk_friends_token = true;
+                patch_flag_seen = true;
+            }
+            "asar" => {
                 if let Some(p) = args.get(i + 1) {
                     asar_arg = Some(PathBuf::from(p));
                     i += 1;
                 }
             }
-            "-h" | "--help" => {
+            "h" | "help" => {
                 print_help();
                 return Ok(());
             }
-            other => {
-                eprintln!("[WARN] Unknown flag ignored: {other}");
+            _ => {
+                eprintln!("[WARN] Unknown flag ignored: {raw}");
             }
         }
         i += 1;
+    }
+
+    if check_update {
+        match updater::check_for_update()? {
+            Some(info) => {
+                println!(
+                    "[UPDATE] Available: v{} (current: v{}). Run --update to install.",
+                    info.version, VERSION
+                );
+            }
+            None => {
+                println!("[OK] Already up to date: v{VERSION}");
+            }
+        }
+        return Ok(());
+    }
+
+    if do_update {
+        match updater::perform_update()? {
+            Some(_) => {}
+            None => {
+                println!("[OK] Already up to date: v{VERSION}");
+            }
+        }
+        return Ok(());
     }
 
     if clear_cache {
@@ -217,7 +299,7 @@ fn run() -> Result<(), String> {
                 println!("[INFO] Cache folder does not exist: {}", cdir.display());
             }
         }
-        if !restore && !show_status && !make_shortcut {
+        if !restore && !show_status && !make_shortcut && !patch_flag_seen {
             return Ok(());
         }
     }
@@ -237,21 +319,10 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    if make_shortcut && !restore {
-        // Allow `--shortcut` standalone without re-patching unless another option is passed.
-        let standalone = !slim
-            && !keep_dpi
-            && !keep_wmode
-            && !keep_launcher
-            && !keep_updater
-            && !no_http2
-            && !no_auto_priority
-            && !clear_cache;
-        if standalone {
-            let p = platform::create_direct_shortcut(&asar_path)?;
-            println!("[OK] Created direct shortcut: {}", p.display());
-            return Ok(());
-        }
+    if make_shortcut && !restore && !patch_flag_seen && !clear_cache {
+        let p = platform::create_direct_shortcut(&asar_path)?;
+        println!("[OK] Created direct shortcut: {}", p.display());
+        return Ok(());
     }
 
     let bak_path = asar_path.with_extension("asar.bak");
@@ -278,8 +349,43 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    println!("=== tgc-turbo-patch v{VERSION} ===");
+    println!("=== tgc-patch v{VERSION} ===");
     println!("Target: {}", asar_path.display());
+    {
+        let mut disabled = Vec::new();
+        if !slim {
+            disabled.push("slim");
+        }
+        if !close_tgc {
+            disabled.push("close-tgc");
+        }
+        if keep_wmode {
+            disabled.push("wmode");
+        }
+        if no_http2 {
+            disabled.push("http2");
+        }
+        if no_auto_priority {
+            disabled.push("auto-priority");
+        }
+        if keep_launcher {
+            disabled.push("hide-launcher");
+        }
+        if keep_updater {
+            disabled.push("quiet-updater");
+        }
+        if keep_dpi {
+            disabled.push("dpi");
+        }
+        if !vk_friends_token {
+            disabled.push("vk-friends-token");
+        }
+        if disabled.is_empty() {
+            println!("[INFO] Preset: recommended (all 9 optimizations enabled)");
+        } else {
+            println!("[INFO] Preset: recommended minus [{}]", disabled.join(", "));
+        }
+    }
 
     // Pre-flight check: make sure Tortuga Game Club isn't locking app.asar before copying.
     AsarArchive::check_writable(&asar_path)?;
@@ -325,6 +431,7 @@ fn run() -> Result<(), String> {
         keep_updater,
         no_http2,
         no_auto_priority,
+        vk_friends_token,
     };
 
     let mut overrides: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -430,7 +537,12 @@ fn run() -> Result<(), String> {
         if let Ok(b) = archive.read_file(&bundle_path) {
             let src = String::from_utf8_lossy(&b);
             let (patched, st) = patcher::patch_renderer_bundle(&src, &opts);
-            if st.wmode_hits > 0 || st.log_muted || st.self_profile_cached || st.friends_cached {
+            if st.wmode_hits > 0
+                || st.log_muted
+                || st.self_profile_cached
+                || st.friends_cached
+                || st.vk_friends_token
+            {
                 overrides.insert(bundle_path.clone(), patched.into_bytes());
                 let mut tags = Vec::new();
                 if st.wmode_hits > 0 {
@@ -444,6 +556,9 @@ fn run() -> Result<(), String> {
                 }
                 if st.friends_cached {
                     tags.push("friends 2m cache".to_string());
+                }
+                if st.vk_friends_token {
+                    tags.push("vk dual-token friends".to_string());
                 }
                 println!("[OK] Patched {bundle_path} ({})", tags.join(", "));
             }
@@ -477,36 +592,14 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn hide_console() {
-    extern "system" {
-        fn FreeConsole() -> i32;
-    }
-    unsafe {
-        FreeConsole();
-    }
-}
-
-#[cfg(not(windows))]
-fn hide_console() {}
-
-fn gui_available() -> bool {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        env::var_os("DISPLAY").is_some() || env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    {
-        true
-    }
-}
-
 fn main() {
-    let want_gui =
-        env::args().skip(1).any(|a| a == "--gui") || (env::args().len() == 1 && gui_available());
-    if want_gui {
-        hide_console();
-        if let Err(e) = gui::run() {
+    updater::cleanup_old_binary();
+    let want_tui = env::args()
+        .skip(1)
+        .any(|a| matches!(a.as_str(), "--tui" | "-tui" | "--gui" | "-gui"))
+        || (env::args().len() == 1 && tui::available());
+    if want_tui {
+        if let Err(e) = tui::run() {
             eprintln!("[ERR] {e}");
             std::process::exit(1);
         }

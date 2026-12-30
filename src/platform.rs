@@ -2,7 +2,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MMS_MARKER: &str = "# tgc-turbo-patch";
+const MMS_MARKER: &str = "# tgc-patch";
+const MMS_LEGACY_MARKER: &str = "# tgc-turbo-patch";
 
 /// Verified settings present in Adobe Pepper Flash 32.0.0.169 (`pepflashplayer.dll`) parser table:
 /// - `AutoUpdateDisable=1`: skip update checks
@@ -18,7 +19,7 @@ const MMS_MARKER: &str = "# tgc-turbo-patch";
 /// - `AS3Hardening=0`: remove JIT constant-blinding overhead
 /// - `AS3OSR=4`: engage on-stack-replacement JIT sooner on hot UI loops
 const MMS_CFG_CONTENT: &str = "\
-# tgc-turbo-patch v0.3.1\r\n\
+# tgc-patch v0.4.0\r\n\
 AutoUpdateDisable=1\r\n\
 AssetCacheSize=0\r\n\
 CacheSizeBindings=0\r\n\
@@ -72,19 +73,6 @@ pub fn default_asar_path() -> Option<PathBuf> {
             }
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        for base in [
-            "/opt/Tortuga Game Club",
-            "/usr/lib/tortuga-game-club",
-            "/opt/tortuga-game-club",
-        ] {
-            let p = PathBuf::from(base).join("resources").join("app.asar");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
     None
 }
 
@@ -107,15 +95,6 @@ pub fn executable_for_asar(asar_path: &Path) -> Option<PathBuf> {
             return Some(exe);
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        for name in ["tortuga-game-club", "Tortuga Game Club"] {
-            let exe = install_dir.join(name);
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
     None
 }
 
@@ -134,18 +113,6 @@ pub fn user_data_dir() -> Option<PathBuf> {
                 .join("Application Support")
                 .join("Tortuga Game Club")
         })
-    }
-    #[cfg(target_os = "linux")]
-    {
-        env::var("XDG_CONFIG_HOME")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var("HOME")
-                    .ok()
-                    .map(|h| PathBuf::from(h).join(".config"))
-            })
-            .map(|b| b.join("Tortuga Game Club"))
     }
 }
 
@@ -172,7 +139,7 @@ pub fn apply_mms_cfg() {
     let bak = path.with_extension("cfg.bak");
     if path.is_file() && !bak.is_file() {
         if let Ok(existing) = fs::read_to_string(&path) {
-            if !existing.contains(MMS_MARKER) {
+            if !existing.contains(MMS_MARKER) && !existing.contains(MMS_LEGACY_MARKER) {
                 let _ = fs::copy(&path, &bak);
                 println!("[OK] Backed up existing mms.cfg -> {}", bak.display());
             }
@@ -293,7 +260,7 @@ pub fn create_direct_shortcut(asar_path: &Path) -> Result<PathBuf, String> {
         let desktop = env::var("USERPROFILE")
             .map(|u| PathBuf::from(u).join("Desktop"))
             .map_err(|_| "Could not resolve Desktop directory".to_string())?;
-        let lnk = desktop.join("Аватария Turbo (Direct).lnk");
+        let lnk = desktop.join("Аватария (Patched).lnk");
         let work_dir = exe.parent().unwrap_or_else(|| Path::new("."));
         let icon_str = icon_path
             .as_ref()
@@ -328,27 +295,9 @@ pub fn create_direct_shortcut(asar_path: &Path) -> Result<PathBuf, String> {
     {
         let _ = icon_path;
         let home = env::var("HOME").map_err(|_| "Could not resolve HOME".to_string())?;
-        let path = PathBuf::from(home).join("Desktop/Avataria Direct.command");
+        let path = PathBuf::from(home).join("Desktop/Avataria (Patched).command");
         let script = format!("#!/bin/bash\n\"{}\" app=1 &\n", exe.display());
         fs::write(&path, script).map_err(|e| format!("Failed to write shortcut: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
-        }
-        Ok(path)
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let _ = icon_path;
-        let home = env::var("HOME").map_err(|_| "Could not resolve HOME".to_string())?;
-        let path = PathBuf::from(home).join("Desktop/avataria-direct.desktop");
-        let desktop_entry = format!(
-            "[Desktop Entry]\nType=Application\nName=Avataria Direct (TGC)\nExec=\"{}\" app=1\nTerminal=false\nCategories=Game;\n",
-            exe.display()
-        );
-        fs::write(&path, desktop_entry).map_err(|e| format!("Failed to write .desktop: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
