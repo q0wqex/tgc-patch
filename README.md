@@ -14,7 +14,8 @@
 ## Как пользоваться
 
 1. Скачайте файл для вашей системы из [Releases](https://github.com/q0wqex/tgc-patch/releases):
-   - Windows: `tgc-patch-windows-x86_64.exe`
+   - Windows 10/11 (64-bit): `tgc-patch-windows-x86_64.exe`
+   - Windows 7 / 32-bit (legacy CLI-режим): `tgc-patch-windows-x86.exe`
    - macOS (Apple Silicon): `tgc-patch-macos-aarch64`
    - macOS (Intel): `tgc-patch-macos-x86_64`
 2. Запустите его двойным кликом. Откроется компактный терминальный интерфейс (работает и клавиатура, и мышь).

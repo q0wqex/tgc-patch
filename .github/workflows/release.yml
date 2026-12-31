@@ -19,12 +19,24 @@ jobs:
         include:
           - os: windows-latest
             name: windows-x86_64
+            toolchain: stable
             targets: x86_64-pc-windows-msvc
+            rustflags: ""
             artifacts: |
               target/x86_64-pc-windows-msvc/release/tgc-patch.exe:tgc-patch-windows-x86_64.exe
+          - os: windows-latest
+            name: windows-x86-win7
+            # Rust 1.77.2 is the last stable release with Tier 1 Windows 7 support.
+            toolchain: "1.77.2"
+            targets: i686-pc-windows-msvc
+            rustflags: "-C target-feature=+crt-static"
+            artifacts: |
+              target/i686-pc-windows-msvc/release/tgc-patch.exe:tgc-patch-windows-x86.exe
           - os: macos-latest
             name: macos-universal
+            toolchain: stable
             targets: aarch64-apple-darwin, x86_64-apple-darwin
+            rustflags: ""
             artifacts: |
               target/aarch64-apple-darwin/release/tgc-patch:tgc-patch-macos-aarch64
               target/x86_64-apple-darwin/release/tgc-patch:tgc-patch-macos-x86_64
@@ -33,14 +45,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (stable)
+        if: matrix.toolchain == 'stable'
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Install Rust toolchain (1.77.2 for Windows 7 x86)
+        if: matrix.toolchain == '1.77.2'
+        uses: dtolnay/rust-toolchain@1.77.2
         with:
           targets: ${{ matrix.targets }}
 
       - name: Build release binaries
         shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
+          if [ "${{ matrix.toolchain }}" = "1.77.2" ]; then
+            # Repo Cargo.lock uses format v4 (Rust 1.78+); project has 0 deps.
+            rm -f Cargo.lock
+          fi
           for target in $(echo "${{ matrix.targets }}" | tr ',' ' '); do
             cargo build --release --target "$target"
           done
@@ -88,6 +113,7 @@ jobs:
           ls -lh "cdn-dist/${TAG}/"
 
           WIN_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-windows-x86_64.exe" | awk '{print $1}')
+          WIN_X86_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-windows-x86.exe" | awk '{print $1}')
           MAC_ARM_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-macos-aarch64" | awk '{print $1}')
           MAC_X64_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-macos-x86_64" | awk '{print $1}')
 
@@ -97,6 +123,7 @@ jobs:
             "version": "${VER}",
             "assets": {
               "tgc-patch-windows-x86_64.exe": { "sha256": "${WIN_SHA}" },
+              "tgc-patch-windows-x86.exe": { "sha256": "${WIN_X86_SHA}" },
               "tgc-patch-macos-aarch64": { "sha256": "${MAC_ARM_SHA}" },
               "tgc-patch-macos-x86_64": { "sha256": "${MAC_X64_SHA}" }
             }

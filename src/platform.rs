@@ -65,7 +65,7 @@ pub fn default_asar_path() -> Option<PathBuf> {
                 return Some(p);
             }
         }
-        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        for env_key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
             if let Ok(base) = env::var(env_key) {
                 let p = PathBuf::from(base)
                     .join("Tortuga Game Club")

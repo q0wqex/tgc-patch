@@ -50,6 +50,10 @@ fn expected_asset_name() -> Option<&'static str> {
     {
         Some("tgc-patch-windows-x86_64.exe")
     }
+    #[cfg(all(target_os = "windows", target_arch = "x86"))]
+    {
+        Some("tgc-patch-windows-x86.exe")
+    }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         Some("tgc-patch-macos-aarch64")
@@ -60,6 +64,7 @@ fn expected_asset_name() -> Option<&'static str> {
     }
     #[cfg(not(any(
         all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86"),
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "macos", target_arch = "x86_64"),
     )))]
@@ -226,9 +231,13 @@ fn fetch_url(url: &str, timeout_secs: &str, accept_json: bool) -> Result<Vec<u8>
         cmd.args(["-H", "Accept: application/vnd.github+json"]);
     }
     cmd.args(["-H", &format!("User-Agent: {ua}"), url]);
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed to invoke curl: {e}"))?;
+    let out = cmd.output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "curl.exe not found (built-in auto-update requires Windows 10+; download updates manually from GitHub Releases)".to_string()
+        } else {
+            format!("Failed to invoke curl: {e}")
+        }
+    })?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -338,7 +347,11 @@ pub fn perform_update() -> Result<Option<String>, String> {
                 println!("[WARN] {label} download failed, trying fallback...");
             }
             Err(e) => {
-                last_err = format!("Failed to invoke curl for {label}: {e}");
+                last_err = if e.kind() == std::io::ErrorKind::NotFound {
+                    "curl.exe not found (built-in auto-update requires Windows 10+; download updates manually from GitHub Releases)".to_string()
+                } else {
+                    format!("Failed to invoke curl for {label}: {e}")
+                };
             }
         }
     }

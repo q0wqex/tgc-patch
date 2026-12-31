@@ -324,7 +324,18 @@ mod term {
                 return false;
             }
             let (mut mi, mut mo) = (0u32, 0u32);
-            GetConsoleMode(hin, &mut mi) != 0 && GetConsoleMode(hout, &mut mo) != 0
+            if GetConsoleMode(hin, &mut mi) == 0 || GetConsoleMode(hout, &mut mo) == 0 {
+                return false;
+            }
+            // Legacy Windows 7/8/8.1 conhost does not support VT100/ANSI output;
+            // fall back cleanly to CLI mode instead of printing raw escape codes.
+            if (mo & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 {
+                if SetConsoleMode(hout, mo | ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 {
+                    return false;
+                }
+                let _ = SetConsoleMode(hout, mo);
+            }
+            true
         }
     }
 
@@ -382,9 +393,13 @@ mod term {
                 let new_out = orig_out_mode
                     | ENABLE_VIRTUAL_TERMINAL_PROCESSING
                     | DISABLE_NEWLINE_AUTO_RETURN;
-                if SetConsoleMode(hout, new_out) == 0 {
-                    // Try without DISABLE_NEWLINE_AUTO_RETURN on older conhost.
-                    let _ = SetConsoleMode(hout, orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+                if SetConsoleMode(hout, new_out) == 0
+                    && SetConsoleMode(hout, orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Console does not support VT100/ANSI (use --cli mode on Windows 7/8.1)",
+                    ));
                 }
 
                 let new_in = (orig_in_mode
