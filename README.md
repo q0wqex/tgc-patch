@@ -14,10 +14,8 @@
 ## Как пользоваться
 
 1. Скачайте файл для вашей системы из [Releases](https://github.com/q0wqex/tgc-patch/releases):
-   - Windows 10/11 (64-bit): `tgc-patch-windows-x86_64.exe`
-   - Windows 7 / 32-bit (legacy CLI-режим): `tgc-patch-windows-x86.exe`
-   - macOS (Apple Silicon): `tgc-patch-macos-aarch64`
-   - macOS (Intel): `tgc-patch-macos-x86_64`
+   - Windows (7–11, 32/64-bit): `tgc-patch-windows.exe` *(на Win10/11 — TUI, на Win7/8.1 — автоматически CLI-режим)*
+   - macOS (Apple Silicon и Intel): `tgc-patch-macos`
 2. Запустите его двойным кликом. Откроется компактный терминальный интерфейс (работает и клавиатура, и мышь).
 3. Нажмите **«ПРОПАТЧИТЬ»** (`Enter` или клик). Все **9 рекомендуемых** пунктов уже включены — если игра запущена, патчер сам аккуратно её закроет. В разделе *«Расширенные настройки»* можно снять галочку с любой функции и прочитать её понятное описание.
 4. Запустите Аватарию как обычно.
@@ -28,12 +26,12 @@
 
 > **Важно про друзей из VK:** при первом открытии списка друзей игра один раз запросит дополнительное разрешение VK для загрузки списка друзей и соседей — основной вход это не затрагивает. Отключить можно в настройках или флагом `--no-vk-friends-token`.
 
-**На macOS** перед первым запуском нужно один раз разрешить выполнение (пример для Apple Silicon):
+**На macOS** перед первым запуском нужно один раз разрешить выполнение:
 
 ```bash
-chmod +x tgc-patch-macos-aarch64
-xattr -d com.apple.quarantine tgc-patch-macos-aarch64
-./tgc-patch-macos-aarch64
+chmod +x tgc-patch-macos
+xattr -d com.apple.quarantine tgc-patch-macos
+./tgc-patch-macos
 ```
 
 Оригинальный `app.asar` сохраняется рядом как `app.asar.bak` и автоматически обновляется при выходе новых версий клиента.

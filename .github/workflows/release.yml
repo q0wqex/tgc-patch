@@ -18,28 +18,18 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            name: windows-x86_64
-            toolchain: stable
-            targets: x86_64-pc-windows-msvc
-            rustflags: ""
-            artifacts: |
-              target/x86_64-pc-windows-msvc/release/tgc-patch.exe:tgc-patch-windows-x86_64.exe
-          - os: windows-latest
-            name: windows-x86-win7
-            # Rust 1.77.2 is the last stable release with Tier 1 Windows 7 support.
+            name: windows-universal
+            # Rust 1.77.2 + i686 + static CRT produces one exe for Windows 7–11 (32-bit & 64-bit).
             toolchain: "1.77.2"
             targets: i686-pc-windows-msvc
             rustflags: "-C target-feature=+crt-static"
-            artifacts: |
-              target/i686-pc-windows-msvc/release/tgc-patch.exe:tgc-patch-windows-x86.exe
+            universal_mac: false
           - os: macos-latest
             name: macos-universal
             toolchain: stable
             targets: aarch64-apple-darwin, x86_64-apple-darwin
             rustflags: ""
-            artifacts: |
-              target/aarch64-apple-darwin/release/tgc-patch:tgc-patch-macos-aarch64
-              target/x86_64-apple-darwin/release/tgc-patch:tgc-patch-macos-x86_64
+            universal_mac: true
 
     steps:
       - name: Checkout
@@ -74,11 +64,22 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          while IFS=: read -r src dst; do
-            if [ -n "$src" ] && [ -n "$dst" ]; then
-              cp "$src" "dist/$dst"
-            fi
-          done <<< "${{ matrix.artifacts }}"
+          if [ "${{ matrix.universal_mac }}" = "true" ]; then
+            lipo -create -output dist/tgc-patch-macos \
+              target/aarch64-apple-darwin/release/tgc-patch \
+              target/x86_64-apple-darwin/release/tgc-patch
+            chmod +x dist/tgc-patch-macos
+            lipo -info dist/tgc-patch-macos
+            # Transitional aliases for v0.4.0–v0.4.3 auto-updaters; safe to remove in v0.4.5+.
+            cp dist/tgc-patch-macos dist/tgc-patch-macos-aarch64
+            cp dist/tgc-patch-macos dist/tgc-patch-macos-x86_64
+          else
+            cp target/i686-pc-windows-msvc/release/tgc-patch.exe dist/tgc-patch-windows.exe
+            # Transitional aliases for v0.4.0–v0.4.3 auto-updaters; safe to remove in v0.4.5+.
+            cp dist/tgc-patch-windows.exe dist/tgc-patch-windows-x86_64.exe
+            cp dist/tgc-patch-windows.exe dist/tgc-patch-windows-x86.exe
+          fi
+          ls -lh dist/
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -112,20 +113,21 @@ jobs:
           find artifacts -type f -exec cp {} "cdn-dist/${TAG}/" \;
           ls -lh "cdn-dist/${TAG}/"
 
-          WIN_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-windows-x86_64.exe" | awk '{print $1}')
-          WIN_X86_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-windows-x86.exe" | awk '{print $1}')
-          MAC_ARM_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-macos-aarch64" | awk '{print $1}')
-          MAC_X64_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-macos-x86_64" | awk '{print $1}')
+          WIN_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-windows.exe" | awk '{print $1}')
+          MAC_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-macos" | awk '{print $1}')
 
+          # Transitional aliases share identical bytes/SHA-256 so v0.4.0–v0.4.3 can auto-update to v0.4.4.
           cat > cdn-dist/latest.json <<EOF
           {
             "tag": "${TAG}",
             "version": "${VER}",
             "assets": {
+              "tgc-patch-windows.exe": { "sha256": "${WIN_SHA}" },
+              "tgc-patch-macos": { "sha256": "${MAC_SHA}" },
               "tgc-patch-windows-x86_64.exe": { "sha256": "${WIN_SHA}" },
-              "tgc-patch-windows-x86.exe": { "sha256": "${WIN_X86_SHA}" },
-              "tgc-patch-macos-aarch64": { "sha256": "${MAC_ARM_SHA}" },
-              "tgc-patch-macos-x86_64": { "sha256": "${MAC_X64_SHA}" }
+              "tgc-patch-windows-x86.exe": { "sha256": "${WIN_SHA}" },
+              "tgc-patch-macos-aarch64": { "sha256": "${MAC_SHA}" },
+              "tgc-patch-macos-x86_64": { "sha256": "${MAC_SHA}" }
             }
           }
           EOF

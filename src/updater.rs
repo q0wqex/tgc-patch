@@ -46,28 +46,15 @@ fn tmp_path_for(exe: &Path) -> PathBuf {
 }
 
 fn expected_asset_name() -> Option<&'static str> {
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    #[cfg(target_os = "windows")]
     {
-        Some("tgc-patch-windows-x86_64.exe")
+        Some("tgc-patch-windows.exe")
     }
-    #[cfg(all(target_os = "windows", target_arch = "x86"))]
+    #[cfg(target_os = "macos")]
     {
-        Some("tgc-patch-windows-x86.exe")
+        Some("tgc-patch-macos")
     }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Some("tgc-patch-macos-aarch64")
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        Some("tgc-patch-macos-x86_64")
-    }
-    #[cfg(not(any(
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86"),
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "macos", target_arch = "x86_64"),
-    )))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         None
     }
@@ -540,27 +527,27 @@ mod tests {
         let raw = br#"{
             "tag_name": "v0.5.0",
             "assets": [{
-                "name": "tgc-patch-windows-x86_64.exe",
-                "browser_download_url": "https://github.com/q0wqex/tgc-patch/releases/download/v0.5.0/tgc-patch-windows-x86_64.exe",
+                "name": "tgc-patch-windows.exe",
+                "browser_download_url": "https://github.com/q0wqex/tgc-patch/releases/download/v0.5.0/tgc-patch-windows.exe",
                 "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
             }]
         }"#;
-        let info = parse_release_json(raw, "tgc-patch-windows-x86_64.exe", "0.4.0")
+        let info = parse_release_json(raw, "tgc-patch-windows.exe", "0.4.0")
             .expect("parse")
             .expect("newer");
         assert_eq!(info.version, "0.5.0");
         assert_eq!(
             info.download_urls,
             vec![
-                "https://github.com/q0wqex/tgc-patch/releases/download/v0.5.0/tgc-patch-windows-x86_64.exe",
-                "https://cdn.jsdelivr.net/gh/q0wqex/tgc-patch@cdn/v0.5.0/tgc-patch-windows-x86_64.exe",
+                "https://github.com/q0wqex/tgc-patch/releases/download/v0.5.0/tgc-patch-windows.exe",
+                "https://cdn.jsdelivr.net/gh/q0wqex/tgc-patch@cdn/v0.5.0/tgc-patch-windows.exe",
             ]
         );
         assert_eq!(
             info.sha256.as_deref(),
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
-        assert!(parse_release_json(raw, "tgc-patch-windows-x86_64.exe", "0.5.0")
+        assert!(parse_release_json(raw, "tgc-patch-windows.exe", "0.5.0")
             .expect("parse")
             .is_none());
     }
@@ -571,20 +558,20 @@ mod tests {
             "tag": "v0.5.1",
             "version": "0.5.1",
             "assets": {
-                "tgc-patch-windows-x86_64.exe": {
+                "tgc-patch-windows.exe": {
                     "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 }
             }
         }"#;
-        let info = parse_jsdelivr_manifest(good, "tgc-patch-windows-x86_64.exe", "0.5.0")
+        let info = parse_jsdelivr_manifest(good, "tgc-patch-windows.exe", "0.5.0")
             .expect("parse")
             .expect("newer");
         assert_eq!(info.version, "0.5.1");
         assert_eq!(info.download_urls.len(), 2);
         assert!(info.download_urls[1].starts_with(ALLOWED_JSDELIVR_DL_PREFIX));
 
-        let missing_sha = br#"{"tag":"v0.5.1","version":"0.5.1","assets":{"tgc-patch-windows-x86_64.exe":{}}}"#;
-        assert!(parse_jsdelivr_manifest(missing_sha, "tgc-patch-windows-x86_64.exe", "0.5.0").is_err());
+        let missing_sha = br#"{"tag":"v0.5.1","version":"0.5.1","assets":{"tgc-patch-windows.exe":{}}}"#;
+        assert!(parse_jsdelivr_manifest(missing_sha, "tgc-patch-windows.exe", "0.5.0").is_err());
     }
 
     #[test]
@@ -592,11 +579,11 @@ mod tests {
         let raw = br#"{
             "tag_name": "v0.9.0",
             "assets": [{
-                "name": "tgc-patch-windows-x86_64.exe",
+                "name": "tgc-patch-windows.exe",
                 "browser_download_url": "https://evil.example/payload.exe"
             }]
         }"#;
-        assert!(parse_release_json(raw, "tgc-patch-windows-x86_64.exe", "0.4.0").is_err());
+        assert!(parse_release_json(raw, "tgc-patch-windows.exe", "0.4.0").is_err());
     }
 
     #[test]
