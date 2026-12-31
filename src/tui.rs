@@ -71,7 +71,7 @@ struct OptSpec {
     recommended: bool,
 }
 
-const OPTS: [OptSpec; 9] = [
+const OPTS: [OptSpec; 10] = [
     OptSpec {
         title: "Облегчить архив (Slim)",
         desc: "Вырезает неиспользуемые dev-пакеты и старые ES5-скрипты из app.asar (~217 → ~50 МБ). Ускоряет запуск.",
@@ -133,6 +133,13 @@ const OPTS: [OptSpec; 9] = [
         desc: "Чинит загрузку друзей и соседей из VK: один раз запросит доп. вход (friends.get), основной вход не трогает.",
         default_on: true,
         flag_when_off: "--no-vk-friends-token",
+        recommended: true,
+    },
+    OptSpec {
+        title: "Облегчить дронов",
+        desc: "Упрощает VipDrone.swf (4 МБ → 0.6 МБ): убирает blendMode=layer, замораживает циклы анимаций и включает cacheAsBitmap.",
+        default_on: true,
+        flag_when_off: "--no-lite-drones",
         recommended: true,
     },
 ];
@@ -1419,8 +1426,8 @@ impl App {
             (Focus::Opt(i), true) if i <= 2 => self.focus = Focus::Opt(i + 1),
             (Focus::Opt(3), true) => self.focus = Focus::Opt(8),
             (Focus::Opt(i), true) if (4..=6).contains(&i) => self.focus = Focus::Opt(i + 1),
-            (Focus::Opt(7), true) => self.focus = Focus::Opt(8),
-            (Focus::Opt(8), true) => self.focus = Focus::AsarInput,
+            (Focus::Opt(7), true) => self.focus = Focus::Opt(9),
+            (Focus::Opt(8) | Focus::Opt(9), true) => self.focus = Focus::AsarInput,
             (Focus::AsarInput | Focus::StatusBtn, true) => self.focus = Focus::Patch,
             (Focus::Patch, false) => self.focus = Focus::AsarInput,
             (Focus::Restore | Focus::ClearCache | Focus::Shortcut, false) => {
@@ -1432,6 +1439,7 @@ impl App {
                 self.focus = Focus::Opt(i - 1)
             }
             (Focus::Opt(8), false) => self.focus = Focus::Opt(3),
+            (Focus::Opt(9), false) => self.focus = Focus::Opt(7),
             (Focus::AsarInput | Focus::StatusBtn, false) => self.focus = Focus::Opt(8),
             _ => self.move_focus(if down { 1 } else { -1 }),
         }
@@ -1462,6 +1470,8 @@ impl App {
             }
             Focus::Opt(i) if i < 4 => self.focus = Focus::Opt(i + 4),
             Focus::Opt(i) if (4..8).contains(&i) => self.focus = Focus::Opt(i - 4),
+            Focus::Opt(8) => self.focus = Focus::Opt(9),
+            Focus::Opt(9) => self.focus = Focus::Opt(8),
             Focus::AsarInput => self.focus = Focus::StatusBtn,
             Focus::StatusBtn => self.focus = Focus::AsarInput,
             _ => self.move_focus(if right { 1 } else { -1 }),
@@ -1926,8 +1936,9 @@ impl App {
         }
         y += 4;
 
-        // Optional workaround toggle (index 8)
-        self.draw_opt_row(cv, inner_x, y, inner_w, 8);
+        // Row 5: VK friends token (8) and lite drones (9)
+        self.draw_opt_row(cv, inner_x, y, col_w, 8);
+        self.draw_opt_row(cv, inner_x + col_w + gap, y, col_w, 9);
         y += 1;
 
         // Human-readable explanation box for focused option
@@ -2370,7 +2381,7 @@ mod tests {
     #[test]
     fn default_args_enable_recommended_only() {
         let app = App::new();
-        assert_eq!(app.recommended_counts(), (9, 9));
+        assert_eq!(app.recommended_counts(), (10, 10));
         assert_eq!(app.patch_args(), vec!["--cli"]);
     }
 
@@ -2390,7 +2401,7 @@ mod tests {
         for i in 0..OPTS.len() {
             app.enabled[i] = false;
         }
-        assert_eq!(app.recommended_counts(), (0, 9));
+        assert_eq!(app.recommended_counts(), (0, 10));
         assert_eq!(
             app.patch_args(),
             vec![
@@ -2404,6 +2415,7 @@ mod tests {
                 "--no-quiet-updater",
                 "--no-dpi",
                 "--no-vk-friends-token",
+                "--no-lite-drones",
             ]
         );
     }

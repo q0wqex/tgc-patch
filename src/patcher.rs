@@ -6,6 +6,7 @@ pub struct PatchOptions {
     pub no_http2: bool,
     pub no_auto_priority: bool,
     pub vk_friends_token: bool,
+    pub no_lite_drones: bool,
 }
 
 pub const PATCH_MARKER_PREFIX: &str = "TGC_TURBO_PATCH_";
@@ -36,14 +37,16 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         let dpi_line = if opts.keep_dpi {
             ""
         } else {
-            "\n    app.commandLine.appendSwitch('force-device-scale-factor', '1');"
+            "\n        app.commandLine.appendSwitch('force-device-scale-factor', '1');"
         };
 
-        // Note: Tortuga Game Club ships Chromium 85 (`ignore-gpu-blacklist`, `enable-oop-rasterization`).
+        // Note: Tortuga Game Club ships Electron 10.1.1 / Chromium 85.0.4183.93.
+        // On macOS, avoid overriding Chromium's GPU blocklist, OOP rasterization, zero-copy
+        // IOSurface uploads, Windows-only occlusion flags, and forced 1x Retina scaling.
         // Global background throttling overrides are intentionally omitted so the hidden launcher
         // window sleeps while the game window stays awake via `backgroundThrottling: false`.
         let snippet = format!(
-            "\n    {GPU_MARKER}\n    app.commandLine.appendSwitch('ignore-gpu-blacklist');\n    app.commandLine.appendSwitch('enable-gpu-rasterization');\n    app.commandLine.appendSwitch('enable-oop-rasterization');\n    app.commandLine.appendSwitch('enable-zero-copy');\n    app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');\n    app.commandLine.appendSwitch('disable-breakpad');\n    app.commandLine.appendSwitch('disable-logging');{dpi_line}"
+            "\n    {GPU_MARKER}\n    app.commandLine.appendSwitch('disable-breakpad');\n    app.commandLine.appendSwitch('disable-logging');\n    if (process.platform !== 'darwin') {{\n        app.commandLine.appendSwitch('ignore-gpu-blacklist');\n        app.commandLine.appendSwitch('enable-gpu-rasterization');\n        app.commandLine.appendSwitch('enable-oop-rasterization');\n        app.commandLine.appendSwitch('enable-zero-copy');\n        app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');{dpi_line}\n    }}"
         );
         out.insert_str(insert_at, &snippet);
     }
@@ -62,10 +65,28 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         } else {
             "true"
         };
+        let lite_drones_flag = if opts.no_lite_drones {
+            "false"
+        } else {
+            "true"
+        };
+        let wmode_val = if opts.keep_wmode {
+            "transparent"
+        } else {
+            "direct"
+        };
+        let vk_tok_flag = if opts.vk_friends_token {
+            "true"
+        } else {
+            "false"
+        };
 
         let body = PATCHED_REIMPLEMENT_PROTOCOLS
             .replace("__TURBO_USE_HTTP2__", h2_flag)
-            .replace("__TURBO_AUTO_PRIO__", prio_flag);
+            .replace("__TURBO_AUTO_PRIO__", prio_flag)
+            .replace("__TURBO_LITE_DRONES__", lite_drones_flag)
+            .replace("__TURBO_WMODE__", wmode_val)
+            .replace("__TURBO_VK_FRIENDS_TOKEN__", vk_tok_flag);
         out.push_str(&body);
     }
 
@@ -100,15 +121,21 @@ pub fn patch_ipc_controller(src: &str, opts: &PatchOptions) -> (String, usize) {
         changes += 1;
     }
 
+    // 1b) Log window creation mode (game vs launcher).
+    let win_log_anchor = "if (routerUrl === '') { this._launcherWin = win;";
+    // (Logged after block 3 below to keep anchors clean.)
+
     // 2) Only initialize Firebase push receiver in the launcher window (not inside game windows).
     let push_target = "setupPushReceiver(win.webContents);";
     if out.contains(push_target) {
         out = out.replace(
             push_target,
-            "if (routerUrl === '') { setupPushReceiver(win.webContents); }",
+            "if (routerUrl === '') { setupPushReceiver(win.webContents); log.info('[tgc-patch][ipc] launcher window (bgThrottling=true, spellcheck=false, FCM=on)'); } else { log.info('[tgc-patch][ipc] game window ' + routerUrl + ' (bgThrottling=false, spellcheck=false, FCM=skipped)'); }",
         );
         changes += 1;
     }
+
+    let _ = win_log_anchor;
 
     // 3) Auto-hide the launcher window (stops slick-carousel animations & GPU redraws) while playing.
     if !opts.keep_launcher {
@@ -129,7 +156,7 @@ pub fn patch_ipc_controller(src: &str, opts: &PatchOptions) -> (String, usize) {
             if let Some(rel_end) = out[pos..].find(end_block_target) {
                 let abs_end = pos + rel_end + end_block_target.len();
                 let hide_snippet = format!(
-                    "{IPC_MARKER}\n            win = this.createWindow('app/' + appId + ((fromLink === true) ? '/startFromLink' : ''));\n            this._launchedApps[appId] = win;\n            win.once('ready-to-show', () => {{\n                if (this._launcherWin && !this._launcherWin.isDestroyed()) {{\n                    this._launcherWin.hide();\n                }}\n            }});\n            win.on('close', (e) => {{\n                delete this._launchedApps[appId];\n                if (Object.keys(this._launchedApps).length === 0 && this._launcherWin && !this._launcherWin.isDestroyed()) {{\n                    this._launcherWin.show();\n                }}\n            }});"
+                    "{IPC_MARKER}\n            win = this.createWindow('app/' + appId + ((fromLink === true) ? '/startFromLink' : ''));\n            this._launchedApps[appId] = win;\n            win.once('ready-to-show', () => {{\n                if (this._launcherWin && !this._launcherWin.isDestroyed()) {{\n                    this._launcherWin.hide();\n                    log.info('[tgc-patch][ipc] hid launcher window (appId=' + appId + ')');\n                }}\n            }});\n            win.on('close', (e) => {{\n                delete this._launchedApps[appId];\n                if (Object.keys(this._launchedApps).length === 0 && this._launcherWin && !this._launcherWin.isDestroyed()) {{\n                    this._launcherWin.show();\n                    log.info('[tgc-patch][ipc] restored launcher window');\n                }}\n            }});"
                 );
                 // Match the full original block including `this._launchedApps[appId] = win; ... });`.
                 if let Some(rel_close_end) = out[abs_end..].find("});") {
@@ -216,7 +243,7 @@ pub fn patch_update_handler(src: &str, opts: &PatchOptions) -> (String, bool) {
             "{UPDATER_MARKER}\n{}",
             src.replace(
                 target,
-                "// Disabled 6-minute polling (startup check remains enabled)."
+                "// Disabled 6-minute polling (startup check remains enabled).\nlog.info('[tgc-patch][updater] disabled 6-min background polling (startup check kept)');"
             )
         );
         return (patched, true);
@@ -226,7 +253,7 @@ pub fn patch_update_handler(src: &str, opts: &PatchOptions) -> (String, bool) {
             "{UPDATER_MARKER}\n{}",
             src.replace(
                 target_crlf,
-                "// Disabled 6-minute polling (startup check remains enabled)."
+                "// Disabled 6-minute polling (startup check remains enabled).\nlog.info('[tgc-patch][updater] disabled 6-min background polling (startup check kept)');"
             )
         );
         return (patched, true);
@@ -246,6 +273,7 @@ pub fn patch_big_brother(src: &str) -> (String, bool) {
 const uuid = require('uuid');
 const Storage = require('../Storage');
 const Settings = require('../Settings');
+const log = require('../Logger');
 const {{getUserLocale}} = require('get-user-locale');
 
 class BigBrotherController {{
@@ -261,6 +289,7 @@ class BigBrotherController {{
 
     constructor() {{
         this.installInfo = this.getInstallInfo() || this.generateInstallInfo();
+        log.info('[tgc-patch][telemetry] disabled dead InfluxDB endpoint (192.168.3.21:8086)');
     }}
 
     writePoint() {{
@@ -597,9 +626,65 @@ let turboHttp2 = null;
 try {
     turboHttp2 = require('http2');
 } catch (_) {}
+let turboZlib = null;
+try {
+    turboZlib = require('zlib');
+} catch (_) {}
 
 const TURBO_USE_HTTP2 = __TURBO_USE_HTTP2__;
 const TURBO_AUTO_PRIO = __TURBO_AUTO_PRIO__;
+const TURBO_LITE_DRONES = __TURBO_LITE_DRONES__;
+const TURBO_WMODE = '__TURBO_WMODE__';
+const TURBO_VK_FRIENDS_TOKEN = __TURBO_VK_FRIENDS_TOKEN__;
+const turboLiteDroneCache = new Map();
+const turboStats = {
+    ram: 0,
+    disk: 0,
+    net: 0,
+    dedup: 0,
+    h2: 0,
+    h1: 0,
+    swrQueued: 0,
+    swrUpdated: 0,
+    dead404: 0,
+    liteDroneHits: 0,
+    errors: 0
+};
+let turboLastLoggedOps = 0;
+
+function turboStatsTotalOps() {
+    return (
+        turboStats.ram +
+        turboStats.disk +
+        turboStats.net +
+        turboStats.dedup +
+        turboStats.swrUpdated +
+        turboStats.dead404 +
+        turboStats.liteDroneHits +
+        turboStats.errors
+    );
+}
+
+function turboLogStats(tag) {
+    const total = turboStatsTotalOps();
+    if (tag !== 'quit' && total === turboLastLoggedOps) return;
+    turboLastLoggedOps = total;
+    log.info(
+        '[tgc-patch][stats][' + tag + '] ' +
+        'ram=' + turboStats.ram +
+        ' disk=' + turboStats.disk +
+        ' net=' + turboStats.net +
+        ' dedup=' + turboStats.dedup +
+        ' h2=' + turboStats.h2 +
+        ' h1=' + turboStats.h1 +
+        ' swr=' + turboStats.swrQueued +
+        ' upd=' + turboStats.swrUpdated +
+        ' dead404=' + turboStats.dead404 +
+        ' liteDroneHits=' + turboStats.liteDroneHits +
+        ' ramMem=' + (turboRamBytes / 1048576).toFixed(1) + 'MB' +
+        ' errors=' + turboStats.errors
+    );
+}
 const TURBO_CDN_HOSTS = new Set(['cdn-sp.tortugasocial.com', 'cdn-s.tortuga.games']);
 const TURBO_DEAD_URLS = new Set(['https://content.foto.my.mail.ru/crossdomain.xml']);
 const TURBO_READ_HWM = 512 * 1024;
@@ -685,6 +770,7 @@ function turboEnsureIndex() {
         turboMeta = {};
     }
 
+    let totalIndexedBytes = 0;
     function walk(dir) {
         let entries;
         try {
@@ -703,18 +789,25 @@ function turboEnsureIndex() {
                     const st = fs.statSync(full);
                     if (st.size > 0) {
                         turboCacheIndex.set(full, st.size);
+                        totalIndexedBytes += st.size;
                     }
                 } catch (_) {}
             }
         }
     }
     walk(root);
+    log.info('[tgc-patch][cache] indexed ' + turboCacheIndex.size + ' files (' + (totalIndexedBytes / 1048576).toFixed(1) + ' MB)');
 
     if (!turboCleanupScheduled) {
         turboCleanupScheduled = true;
         const t = setTimeout(turboMaintenanceCleanup, 15000);
         if (t.unref) t.unref();
-        app.on('before-quit', turboFlushMetaSync);
+        const st = setInterval(() => turboLogStats('60s'), 60000);
+        if (st.unref) st.unref();
+        app.on('before-quit', () => {
+            turboFlushMetaSync();
+            turboLogStats('quit');
+        });
     }
     return turboCacheIndex;
 }
@@ -776,6 +869,8 @@ function turboMaintenanceCleanup() {
     const root = turboGetCacheRoot();
     const families = new Map();
     const md5Families = new Map();
+    let tmpDeleted = 0;
+    let oldVerDeleted = 0;
 
     function walk(dir) {
         let entries;
@@ -791,7 +886,7 @@ function turboMaintenanceCleanup() {
                 walk(full);
             } else if (ent.isFile()) {
                 if (ent.name.indexOf('.tmp.') >= 0) {
-                    try { fs.unlinkSync(full); } catch (_) {}
+                    try { fs.unlinkSync(full); tmpDeleted += 1; } catch (_) {}
                     continue;
                 }
                 const m5 = ent.name.match(/^(.+)_([0-9a-f]{32})(\.[a-z0-9]+)$/i);
@@ -827,7 +922,7 @@ function turboMaintenanceCleanup() {
         list.sort((a, b) => b.mt - a.mt);
         for (let i = TURBO_MAX_ENGINE_VERSIONS; i < list.length; i++) {
             const oldFile = list[i].full;
-            try { fs.unlinkSync(oldFile); } catch (_) {}
+            try { fs.unlinkSync(oldFile); oldVerDeleted += 1; } catch (_) {}
             turboRamDrop(oldFile);
             if (turboCacheIndex) turboCacheIndex.delete(oldFile);
             const rel = path.relative(root, oldFile).replace(/\\/g, '/');
@@ -843,7 +938,7 @@ function turboMaintenanceCleanup() {
         list.sort((a, b) => turboCmpVer(b.ver, a.ver));
         for (let i = TURBO_MAX_ENGINE_VERSIONS; i < list.length; i++) {
             const oldFile = list[i].full;
-            try { fs.unlinkSync(oldFile); } catch (_) {}
+            try { fs.unlinkSync(oldFile); oldVerDeleted += 1; } catch (_) {}
             if (turboCacheIndex) turboCacheIndex.delete(oldFile);
             const rel = path.relative(root, oldFile).replace(/\\/g, '/');
             if (turboMeta[rel]) {
@@ -852,9 +947,15 @@ function turboMaintenanceCleanup() {
             }
         }
     });
+    if (tmpDeleted > 0 || oldVerDeleted > 0) {
+        log.info('[tgc-patch][cleanup] removed tmp=' + tmpDeleted + ', oldVersions=' + oldVerDeleted);
+    }
 }
 
 function turboSchedulePriorityBoost() {
+    if (process.platform !== 'win32') {
+        return;
+    }
     if (!TURBO_AUTO_PRIO || !turboOs || !turboOs.setPriority || !turboOs.constants || !turboOs.constants.priority) {
         return;
     }
@@ -871,15 +972,19 @@ function turboSchedulePriorityBoost() {
                     try {
                         turboOs.setPriority(m.pid, PRIO_HIGH);
                         turboBoostedPids.add(m.pid);
-                    } catch (_) {
+                        log.info('[tgc-patch][prio] Pepper Plugin pid=' + m.pid + ' -> High');
+                    } catch (err) {
                         turboBoostedPids.add(m.pid);
+                        log.warn('[tgc-patch][prio] Pepper Plugin pid=' + m.pid + ' failed: ' + (err && err.message));
                     }
                 } else if (m.type === 'GPU') {
                     try {
                         turboOs.setPriority(m.pid, PRIO_ABOVE);
                         turboBoostedPids.add(m.pid);
-                    } catch (_) {
+                        log.info('[tgc-patch][prio] GPU pid=' + m.pid + ' -> AboveNormal');
+                    } catch (err) {
                         turboBoostedPids.add(m.pid);
+                        log.warn('[tgc-patch][prio] GPU pid=' + m.pid + ' failed: ' + (err && err.message));
                     }
                 }
             }
@@ -1037,6 +1142,7 @@ function turboClassifyCache(urlStr) {
 function turboClearCacheNow() {
     turboRam.clear();
     turboRamBytes = 0;
+    turboLiteDroneCache.clear();
     if (turboCacheIndex) turboCacheIndex.clear();
     turboMeta = {};
     turboMetaDirty = false;
@@ -1067,6 +1173,7 @@ function turboClearCacheNow() {
         }
     } catch (_) {}
     try { fs.mkdirSync(root, { recursive: true }); } catch (_) {}
+    log.info('[tgc-patch][cache] cleared SwfFastCache + RAM + lite-drones');
 }
 global.__turboClearCache = turboClearCacheNow;
 
@@ -1165,7 +1272,243 @@ function turboFallbackToNetwork(entry, urlStr, reqHeaders, safeCb) {
     turboStreamAndCache(entry, urlStr, reqHeaders, safeCb, 0);
 }
 
+function turboIsVipDroneEntry(entry) {
+    return !!(
+        TURBO_LITE_DRONES &&
+        turboZlib &&
+        entry &&
+        entry.rel &&
+        entry.rel.toLowerCase().endsWith('/swf/furniture/vip2/vipdrone.swf')
+    );
+}
+
+function turboEncodeSwfTag(tc, payload) {
+    const n = payload.length;
+    if (n < 0x3f) {
+        const hdr = Buffer.allocUnsafe(2);
+        hdr.writeUInt16LE((tc << 6) | n, 0);
+        return [hdr, payload];
+    }
+    const hdr = Buffer.allocUnsafe(6);
+    hdr.writeUInt16LE((tc << 6) | 0x3f, 0);
+    hdr.writeUInt32LE(n, 2);
+    return [hdr, payload];
+}
+
+function turboOptimizeVipDroneSwf(rawBuf) {
+    try {
+        if (!turboZlib || !rawBuf || rawBuf.length < 16) return null;
+        const sig = rawBuf.toString('ascii', 0, 3);
+        const ver = rawBuf[3];
+        if (ver < 8 || (sig !== 'CWS' && sig !== 'FWS')) return null;
+        const body = sig === 'CWS' ? turboZlib.inflateSync(rawBuf.slice(8)) : rawBuf.slice(8);
+        if (body.length < 12) return null;
+        const nbits = body[0] >> 3;
+        const hdrEnd = ((5 + 4 * nbits + 7) >> 3) + 4;
+        if (hdrEnd > body.length) return null;
+
+        // Pass 1: parse SymbolClass (tag 76) to preserve exported assets and locate Drone*F/B clips.
+        const symbols = new Map();
+        const tags = [];
+        let pos = hdrEnd;
+        while (pos + 2 <= body.length) {
+            const th = body.readUInt16LE(pos);
+            pos += 2;
+            const tc = th >> 6;
+            let tl = th & 0x3f;
+            if (tl === 0x3f) {
+                if (pos + 4 > body.length) return null;
+                tl = body.readUInt32LE(pos);
+                pos += 4;
+            }
+            if (pos + tl > body.length) return null;
+            const payload = body.slice(pos, pos + tl);
+            tags.push([tc, payload]);
+            pos += tl;
+            if (tc === 76 && payload.length >= 2) {
+                const cnt = payload.readUInt16LE(0);
+                let sp = 2;
+                for (let i = 0; i < cnt && sp + 2 < payload.length; i++) {
+                    const cid = payload.readUInt16LE(sp);
+                    sp += 2;
+                    const nul = payload.indexOf(0, sp);
+                    if (nul < 0) break;
+                    symbols.set(cid, payload.toString('utf8', sp, nul));
+                    sp = nul + 1;
+                }
+            }
+            if (tc === 0) break;
+        }
+
+        // Sanity check: confirm this really is VipDrone.swf before mutating.
+        let hasDroneSym = false;
+        const droneFbCids = new Set();
+        symbols.forEach((name, cid) => {
+            if (name.startsWith('VipDrone') || name.startsWith('DroneBase')) hasDroneSym = true;
+            if (/^Drone(Base|Allie|SteamBoy)\d+[FB]$/.test(name)) droneFbCids.add(cid);
+        });
+        if (!hasDroneSym || droneFbCids.size === 0) return null;
+
+        const outParts = [body.slice(0, hdrEnd)];
+        const showFrameTag = Buffer.from([0x40, 0x00]); // tag 1, len 0
+        const endTag = Buffer.from([0x00, 0x00]);       // tag 0, len 0
+
+        for (let i = 0; i < tags.length; i++) {
+            const tc = tags[i][0];
+            const tb = tags[i][1];
+            if (tc !== 39 || tb.length < 4) {
+                const enc = turboEncodeSwfTag(tc, tb);
+                outParts.push(enc[0], enc[1]);
+                continue;
+            }
+            const cid = tb.readUInt16LE(0);
+            const fc = tb.readUInt16LE(2);
+            const sym = symbols.get(cid) || '';
+            const freeze = fc > 1 && (!sym || sym.startsWith('VipDrone_fla'));
+            const addCache = droneFbCids.has(cid);
+
+            const subParts = [];
+            let sp = 4;
+            while (sp + 2 <= tb.length) {
+                const sth = tb.readUInt16LE(sp);
+                sp += 2;
+                const stc = sth >> 6;
+                let stl = sth & 0x3f;
+                if (stl === 0x3f) {
+                    if (sp + 4 > tb.length) return null;
+                    stl = tb.readUInt32LE(sp);
+                    sp += 4;
+                }
+                if (sp + stl > tb.length) return null;
+                const stb = tb.slice(sp, sp + stl);
+                sp += stl;
+
+                if (freeze && stc === 1) {
+                    subParts.push(showFrameTag, endTag);
+                    break;
+                }
+                if (stc === 70 && stb.length >= 5) {
+                    const f1 = stb[0];
+                    const f2 = stb[1];
+                    // Strip PlaceObject3 BlendMode-only (blendMode=layer) -> PlaceObject2.
+                    if (f2 === 0x02 && !(f1 & 0x80)) {
+                        const p2 = Buffer.allocUnsafe(stb.length - 2);
+                        p2[0] = f1;
+                        stb.copy(p2, 1, 2, stb.length - 1);
+                        const enc = turboEncodeSwfTag(26, p2);
+                        subParts.push(enc[0], enc[1]);
+                        continue;
+                    }
+                } else if (stc === 26 && addCache && stb.length >= 3) {
+                    const f1 = stb[0];
+                    // Add cacheAsBitmap=1 via PlaceObject3 on Drone*F/B state placements.
+                    if ((f1 & 0x02) && !(f1 & 0x80)) {
+                        const p3 = Buffer.allocUnsafe(stb.length + 2);
+                        p3[0] = f1;
+                        p3[1] = 0x04;
+                        stb.copy(p3, 2, 1);
+                        p3[p3.length - 1] = 0x01;
+                        const enc = turboEncodeSwfTag(70, p3);
+                        subParts.push(enc[0], enc[1]);
+                        continue;
+                    }
+                }
+                const enc = turboEncodeSwfTag(stc, stb);
+                subParts.push(enc[0], enc[1]);
+                if (stc === 0) break;
+            }
+            const spriteHdr = Buffer.allocUnsafe(4);
+            spriteHdr.writeUInt16LE(cid, 0);
+            spriteHdr.writeUInt16LE(freeze ? 1 : fc, 2);
+            const spritePayload = Buffer.concat([spriteHdr].concat(subParts));
+            const enc = turboEncodeSwfTag(39, spritePayload);
+            outParts.push(enc[0], enc[1]);
+        }
+
+        const newBody = Buffer.concat(outParts);
+        const comp = turboZlib.deflateSync(newBody, { level: 6 });
+        const swfHdr = Buffer.allocUnsafe(8);
+        swfHdr.write('CWS', 0, 'ascii');
+        swfHdr[3] = ver;
+        swfHdr.writeUInt32LE(newBody.length + 8, 4);
+        return Buffer.concat([swfHdr, comp]);
+    } catch (_) {
+        return null;
+    }
+}
+
+function turboSetContentLengthHeader(headers, len) {
+    const out = {};
+    if (headers) {
+        const keys = Object.keys(headers);
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (k.toLowerCase() === 'content-length') continue;
+            out[k] = headers[k];
+        }
+    }
+    out['content-length'] = String(len);
+    return out;
+}
+
 function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
+    if (turboIsVipDroneEntry(entry)) {
+        const cached = turboLiteDroneCache.get(entry.file);
+        if (cached && cached.origSize === size) {
+            turboStats.liteDroneHits += 1;
+            const mem = new PassThrough();
+            mem.end(cached.buf);
+            safeCb({
+                statusCode: 200,
+                headers: {
+                    'content-type': turboMimeFor(entry.file),
+                    'content-length': String(cached.buf.length),
+                    'access-control-allow-origin': '*'
+                },
+                data: mem
+            });
+            return;
+        }
+        fs.readFile(entry.file, (err, rawBuf) => {
+            if (err || rawBuf.length !== size) {
+                if (urlStr) {
+                    turboFallbackToNetwork(entry, urlStr, reqHeaders, safeCb);
+                } else {
+                    turboRamDrop(entry.file);
+                    turboLiteDroneCache.delete(entry.file);
+                    if (turboCacheIndex) turboCacheIndex.delete(entry.file);
+                    safeCb({ error: -6 });
+                }
+                return;
+            }
+            const t0 = Date.now();
+            const optBuf = turboOptimizeVipDroneSwf(rawBuf);
+            const finalBuf = optBuf || rawBuf;
+            if (optBuf) {
+                turboLiteDroneCache.set(entry.file, { origSize: size, buf: optBuf });
+                turboStats.liteDroneHits += 1;
+                log.info(
+                    '[tgc-patch][lite-drones] ' + entry.rel + ' ' +
+                    Math.round(rawBuf.length / 1024) + ' KB -> ' +
+                    Math.round(optBuf.length / 1024) + ' KB (' + (Date.now() - t0) + ' ms)'
+                );
+            } else {
+                log.warn('[tgc-patch][lite-drones] optimization failed for ' + entry.rel + ', serving original');
+            }
+            const mem = new PassThrough();
+            mem.end(finalBuf);
+            safeCb({
+                statusCode: 200,
+                headers: {
+                    'content-type': turboMimeFor(entry.file),
+                    'content-length': String(finalBuf.length),
+                    'access-control-allow-origin': '*'
+                },
+                data: mem
+            });
+        });
+        return;
+    }
     const hdrs = {
         'content-type': turboMimeFor(entry.file),
         'content-length': String(size),
@@ -1173,6 +1516,7 @@ function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
     };
     const hot = turboRam.get(entry.file);
     if (hot && hot.length === size) {
+        turboStats.ram += 1;
         turboRam.delete(entry.file);
         turboRam.set(entry.file, hot);
         const mem = new PassThrough();
@@ -1192,6 +1536,7 @@ function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
                 }
                 return;
             }
+            turboStats.disk += 1;
             turboRamPut(entry.file, buf);
             const mem = new PassThrough();
             mem.end(buf);
@@ -1203,6 +1548,7 @@ function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
     let opened = false;
     stream.once('open', () => {
         opened = true;
+        turboStats.disk += 1;
         safeCb({
             statusCode: 200,
             headers: hdrs,
@@ -1249,14 +1595,17 @@ function turboGetH2Session(origin) {
         };
         sess.on('error', () => {
             turboH2DisabledOrigins.add(origin);
+            log.warn('[tgc-patch][http2] disabled for ' + origin + ' (session error), using HTTP/1.1');
             drop();
         });
         sess.on('close', drop);
         sess.on('goaway', drop);
         turboH2Sessions.set(origin, sess);
+        log.info('[tgc-patch][http2] connected ' + origin);
         return sess;
     } catch (_) {
         turboH2DisabledOrigins.add(origin);
+        log.warn('[tgc-patch][http2] disabled for ' + origin + ' (connect error), using HTTP/1.1');
         return null;
     }
 }
@@ -1307,17 +1656,20 @@ function turboFetchHttps(urlStr, reqHeaders, onResponse, onError, allowRetry) {
 
 function turboFetchWithH2Fallback(urlStr, reqHeaders, useH2, onResponse, onError) {
     if (!useH2 || !TURBO_USE_HTTP2 || !turboHttp2) {
+        turboStats.h1 += 1;
         turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
         return;
     }
     const parsed = URL.parse(urlStr);
     const origin = parsed.protocol + '//' + parsed.host;
     if (turboH2DisabledOrigins.has(origin)) {
+        turboStats.h1 += 1;
         turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
         return;
     }
     const sess = turboGetH2Session(origin);
     if (!sess) {
+        turboStats.h1 += 1;
         turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
         return;
     }
@@ -1330,7 +1682,9 @@ function turboFetchWithH2Fallback(urlStr, reqHeaders, useH2, onResponse, onError
         fellBack = true;
         if (timer) { clearTimeout(timer); timer = null; }
         turboH2DisabledOrigins.add(origin);
+        log.warn('[tgc-patch][http2] fallback to HTTP/1.1 for ' + origin);
         try { if (h2Req && !h2Req.destroyed) h2Req.destroy(); } catch (_) {}
+        turboStats.h1 += 1;
         turboFetchHttps(urlStr, reqHeaders, onResponse, onError, true);
     };
     try {
@@ -1352,6 +1706,7 @@ function turboFetchWithH2Fallback(urlStr, reqHeaders, useH2, onResponse, onError
             return;
         }
         responded = true;
+        turboStats.h2 += 1;
         if (timer) { clearTimeout(timer); timer = null; }
         const statusCode = headers[':status'] || 200;
         let endedClean = false;
@@ -1381,6 +1736,7 @@ function turboEnqueueRevalidate(entry, urlStr) {
     const meta = turboMeta[entry.rel];
     if (meta && meta.c && Date.now() - meta.c < entry.swrMs) return;
     turboRevalActive.add(entry.file);
+    turboStats.swrQueued += 1;
     turboRevalQueue.push({ entry: entry, urlStr: urlStr });
     turboPumpRevalQueue();
 }
@@ -1474,8 +1830,11 @@ function turboRunBackgroundHead(entry, urlStr) {
                         try {
                             fs.renameSync(tmpFile, entry.file);
                             turboRamDrop(entry.file);
+                            turboLiteDroneCache.delete(entry.file);
                             if (turboCacheIndex) turboCacheIndex.set(entry.file, written);
                             turboUpdateMeta(entry, headers, written);
+                            turboStats.swrUpdated += 1;
+                            log.info('[tgc-patch][swr] updated ' + entry.rel + ' (' + written + ' B)');
                         } catch (_) {
                             try { fs.unlinkSync(tmpFile); } catch (__) {}
                         }
@@ -1505,6 +1864,7 @@ function turboRunBackgroundHead(entry, urlStr) {
 
 function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) {
     const safeCb = turboMakeOnceCallback(callback);
+    turboStats.net += 1;
     turboInFlight.set(entry.file, []);
     const cleanHeaders = turboFilterReqHeaders(reqHeaders, false, true, true);
     if (entry.tier === 'revalidate' && fallbackSize > 0) {
@@ -1530,6 +1890,8 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
         let writtenBytes = 0;
         const expectedLen = parseInt(respHeaders['content-length'] || '0', 10) || 0;
         const canCache = statusCode === 200 && !respHeaders['content-encoding'];
+        const optimizeDrone = canCache && turboIsVipDroneEntry(entry);
+        const droneChunks = optimizeDrone ? [] : null;
 
         if (canCache) {
             try {
@@ -1544,6 +1906,87 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
                 tmpFile = null;
                 fileStream = null;
             }
+        }
+
+        if (optimizeDrone) {
+            body.on('data', (chunk) => {
+                droneChunks.push(chunk);
+                if (fileStream) {
+                    writtenBytes += chunk.length;
+                    fileStream.write(chunk);
+                }
+            });
+            body.on('end', () => {
+                const rawBuf = Buffer.concat(droneChunks);
+                const ok = isClean() && rawBuf.length > 0 && (expectedLen === 0 || rawBuf.length === expectedLen);
+                const sendBuf = () => {
+                    let optBuf = null;
+                    if (ok) {
+                        const t0 = Date.now();
+                        optBuf = turboOptimizeVipDroneSwf(rawBuf);
+                        if (optBuf) {
+                            turboLiteDroneCache.set(entry.file, { origSize: rawBuf.length, buf: optBuf });
+                            turboStats.liteDroneHits += 1;
+                            log.info(
+                                '[tgc-patch][lite-drones] ' + entry.rel + ' ' +
+                                Math.round(rawBuf.length / 1024) + ' KB -> ' +
+                                Math.round(optBuf.length / 1024) + ' KB (' + (Date.now() - t0) + ' ms)'
+                            );
+                        } else {
+                            log.warn('[tgc-patch][lite-drones] optimization failed for ' + entry.rel + ', serving original');
+                        }
+                    }
+                    const finalBuf = optBuf || rawBuf;
+                    responded = true;
+                    const mem = new PassThrough();
+                    mem.end(finalBuf);
+                    safeCb({
+                        statusCode: statusCode,
+                        headers: turboSetContentLengthHeader(respHeaders, finalBuf.length),
+                        data: mem
+                    });
+                };
+                if (fileStream && tmpFile) {
+                    const finalTmp = tmpFile;
+                    fileStream.end(() => {
+                        if (ok) {
+                            try {
+                                fs.renameSync(finalTmp, entry.file);
+                                turboRamDrop(entry.file);
+                                turboLiteDroneCache.delete(entry.file);
+                                if (turboCacheIndex) turboCacheIndex.set(entry.file, rawBuf.length);
+                                if (entry.tier !== 'immutable') {
+                                    turboUpdateMeta(entry, respHeaders, rawBuf.length);
+                                }
+                                sendBuf();
+                                turboFinishInFlight(entry.file, true);
+                                return;
+                            } catch (_) {
+                                try { fs.unlinkSync(finalTmp); } catch (__) {}
+                            }
+                        } else {
+                            try { fs.unlinkSync(finalTmp); } catch (_) {}
+                        }
+                        sendBuf();
+                        turboFinishInFlight(entry.file, false);
+                    });
+                } else {
+                    sendBuf();
+                    turboFinishInFlight(entry.file, false);
+                }
+            });
+            body.on('error', (err) => {
+                if (fileStream && tmpFile) {
+                    try { fileStream.destroy(); } catch (_) {}
+                    try { fs.unlinkSync(tmpFile); } catch (_) {}
+                }
+                if (!responded) {
+                    responded = true;
+                    safeCb({ error: turboNetErrorCode(err) });
+                }
+                turboFinishInFlight(entry.file, false);
+            });
+            return;
         }
 
         body.on('data', (chunk) => {
@@ -1563,6 +2006,7 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
                         try {
                             fs.renameSync(finalTmp, entry.file);
                             turboRamDrop(entry.file);
+                            turboLiteDroneCache.delete(entry.file);
                             if (turboCacheIndex) turboCacheIndex.set(entry.file, writtenBytes);
                             if (entry.tier !== 'immutable') {
                                 turboUpdateMeta(entry, respHeaders, writtenBytes);
@@ -1597,6 +2041,7 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
             data: data
         });
         if (statusCode >= 400) {
+            turboStats.errors += 1;
             log.error('GET | ' + urlStr + ' | Error: ' + statusCode);
         }
     }, (err) => {
@@ -1606,12 +2051,26 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
             turboServeFromDisk(entry, fallbackSize, safeCb, urlStr, reqHeaders);
             return;
         }
+        turboStats.errors += 1;
         safeCb({ error: turboNetErrorCode(err) });
         log.error('GET | ' + urlStr + ' | Error: ' + err.code + ' ' + err.message);
     });
 }
 
 function reimplementProtocols() {
+    const dpiVal = app.commandLine.hasSwitch('force-device-scale-factor')
+        ? app.commandLine.getSwitchValue('force-device-scale-factor')
+        : 'native';
+    log.info(
+        '[tgc-patch] Active: gpuFlags=' + (process.platform === 'darwin' ? 'macos-safe' : 'win-perf') +
+        ', wmode=' + TURBO_WMODE +
+        ', http2=' + TURBO_USE_HTTP2 +
+        ', autoPrio=' + TURBO_AUTO_PRIO +
+        ', liteDrones=' + TURBO_LITE_DRONES +
+        ', dpi=' + dpiVal +
+        ', vkFriendsToken=' + TURBO_VK_FRIENDS_TOKEN +
+        ', threadpool=' + (process.env.UV_THREADPOOL_SIZE || 'default')
+    );
     const cacheIndex = turboEnsureIndex();
 
     protocol.interceptStreamProtocol('https', (request, callback) => {
@@ -1624,6 +2083,7 @@ function reimplementProtocols() {
         if (!request.url.startsWith('https://tgc.el/')) {
             if (request.method === 'GET') {
                 if (TURBO_DEAD_URLS.has(request.url.split('?')[0])) {
+                    turboStats.dead404 += 1;
                     const empty = new PassThrough();
                     empty.end();
                     safeCb({ statusCode: 404, headers: { 'content-length': '0' }, data: empty });
@@ -1644,6 +2104,7 @@ function reimplementProtocols() {
                         return;
                     }
                     if (turboInFlight.has(entry.file)) {
+                        turboStats.dedup += 1;
                         turboInFlight.get(entry.file).push((ok) => {
                             const sz = ok ? (cacheIndex.get(entry.file) || 0) : 0;
                             if (sz > 0) {

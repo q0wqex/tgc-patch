@@ -18,8 +18,9 @@ const MMS_LEGACY_MARKER: &str = "# tgc-turbo-patch";
 /// - `TimerJitterMicroseconds=0` / `EventJitterMicroseconds=0`: disable 100us Spectre jitter
 /// - `AS3Hardening=0`: remove JIT constant-blinding overhead
 /// - `AS3OSR=4`: engage on-stack-replacement JIT sooner on hot UI loops
+#[cfg(target_os = "windows")]
 const MMS_CFG_CONTENT: &str = "\
-# tgc-patch v0.4.0\r\n\
+# tgc-patch v0.4.1\r\n\
 AutoUpdateDisable=1\r\n\
 AssetCacheSize=0\r\n\
 CacheSizeBindings=0\r\n\
@@ -33,6 +34,23 @@ TimerJitterMicroseconds=0\r\n\
 EventJitterMicroseconds=0\r\n\
 AS3Hardening=0\r\n\
 AS3OSR=4\r\n";
+
+#[cfg(not(target_os = "windows"))]
+const MMS_CFG_CONTENT: &str = "\
+# tgc-patch v0.4.1\n\
+AutoUpdateDisable=1\n\
+AssetCacheSize=0\n\
+CacheSizeBindings=0\n\
+CacheSizeMetadata=0\n\
+GCOption=-load=2.5,25,2.0,100,1.75,300,1.5\n\
+GCOption=-loadCeiling=1.25\n\
+GCOption=-gcwork=0.10\n\
+FullFramerateWhenInvisible=1\n\
+ScriptStuckTimeout=60\n\
+TimerJitterMicroseconds=0\n\
+EventJitterMicroseconds=0\n\
+AS3Hardening=0\n\
+AS3OSR=4\n";
 
 pub fn default_asar_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]

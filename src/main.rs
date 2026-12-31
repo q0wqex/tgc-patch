@@ -46,6 +46,7 @@ fn print_help() {
     println!("  --no-quiet-updater     Keep 6-minute background auto-updater polling");
     println!("  --no-dpi               Do not force device-scale-factor=1");
     println!("  --no-vk-friends-token  Do not add separate VK friends token fix");
+    println!("  --no-lite-drones       Keep full VipDrone.swf animations (disable lite drones)");
     println!();
     println!("LEGACY ALIASES:");
     println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
@@ -110,9 +111,19 @@ fn print_status(asar_path: &Path) {
             );
             if patched {
                 let h2 = main_js.contains("TURBO_USE_HTTP2 = true");
-                let prio = main_js.contains("TURBO_AUTO_PRIO = true");
-                let dpi = main_js.contains("force-device-scale-factor");
-                println!("  HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi}");
+                let prio = !cfg!(target_os = "macos") && main_js.contains("TURBO_AUTO_PRIO = true");
+                let dpi = !cfg!(target_os = "macos") && main_js.contains("force-device-scale-factor");
+                let lite_drones = main_js.contains("TURBO_LITE_DRONES = true");
+                let gpu_profile =
+                    if cfg!(target_os = "macos") && main_js.contains("process.platform !== 'darwin'")
+                    {
+                        "macOS-safe"
+                    } else {
+                        "GPU-perf"
+                    };
+                println!(
+                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones}"
+                );
             }
         }
         Err(e) => println!("Could not inspect app.asar: {e}"),
@@ -187,6 +198,7 @@ fn run() -> Result<(), String> {
     let mut keep_updater = false;
     let mut no_http2 = false;
     let mut no_auto_priority = false;
+    let mut no_lite_drones = false;
     let mut patch_flag_seen = false;
     let mut i = 1;
     while i < args.len() {
@@ -236,6 +248,10 @@ fn run() -> Result<(), String> {
             }
             "no-vk-friends-token" => {
                 vk_friends_token = false;
+                patch_flag_seen = true;
+            }
+            "no-lite-drones" => {
+                no_lite_drones = true;
                 patch_flag_seen = true;
             }
             // Legacy opt-in aliases (kept for backwards compatibility)
@@ -380,8 +396,11 @@ fn run() -> Result<(), String> {
         if !vk_friends_token {
             disabled.push("vk-friends-token");
         }
+        if no_lite_drones {
+            disabled.push("lite-drones");
+        }
         if disabled.is_empty() {
-            println!("[INFO] Preset: recommended (all 9 optimizations enabled)");
+            println!("[INFO] Preset: recommended (all 10 optimizations enabled)");
         } else {
             println!("[INFO] Preset: recommended minus [{}]", disabled.join(", "));
         }
@@ -432,6 +451,7 @@ fn run() -> Result<(), String> {
         no_http2,
         no_auto_priority,
         vk_friends_token,
+        no_lite_drones,
     };
 
     let mut overrides: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -442,10 +462,24 @@ fn run() -> Result<(), String> {
     let patched_main = patcher::patch_main_js(&main_src, &opts)?;
     overrides.insert("main.js".to_string(), patched_main.into_bytes());
     println!(
-        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{} + Chromium85 GPU flags)",
+        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{} + {})",
         if no_http2 { " + h1" } else { " + h2" },
-        if no_auto_priority { "" } else { " + auto-prio" },
-        if keep_dpi { "" } else { " + scale=1" }
+        if no_auto_priority || cfg!(target_os = "macos") {
+            ""
+        } else {
+            " + auto-prio"
+        },
+        if keep_dpi || cfg!(target_os = "macos") {
+            ""
+        } else {
+            " + scale=1"
+        },
+        if no_lite_drones { "" } else { " + lite-drones" },
+        if cfg!(target_os = "macos") {
+            "Chromium85 macOS-safe flags"
+        } else {
+            "Chromium85 GPU flags"
+        }
     );
 
     // 2) Patch js/ipc/IpcController.js
