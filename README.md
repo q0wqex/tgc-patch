@@ -18,7 +18,7 @@
    - macOS (Apple Silicon): `tgc-patch-macos-aarch64`
    - macOS (Intel): `tgc-patch-macos-x86_64`
 2. Запустите его двойным кликом. Откроется компактный терминальный интерфейс (работает и клавиатура, и мышь).
-3. Нажмите **«ПРОПАТЧИТЬ»** (`Enter` или клик). Все **10 рекомендуемых** пунктов уже включены — если игра запущена, патчер сам аккуратно её закроет. В разделе *«Расширенные настройки»* можно снять галочку с любой функции и прочитать её понятное описание.
+3. Нажмите **«ПРОПАТЧИТЬ»** (`Enter` или клик). Все **9 рекомендуемых** пунктов уже включены — если игра запущена, патчер сам аккуратно её закроет. В разделе *«Расширенные настройки»* можно снять галочку с любой функции и прочитать её понятное описание.
 4. Запустите Аватарию как обычно.
 
 Остальные кнопки: **«Откатить»** возвращает оригинал, **«Очистить кэш»** удаляет скачанные файлы, **«Статус»** показывает версию и состояние патча, **«Ярлык»** создаёт ярлык прямого запуска Аватарии в обход лаунчера.
@@ -52,7 +52,7 @@ xattr -d com.apple.quarantine tgc-patch-macos-aarch64
 2. **Тюнинг Adobe Pepper Flash 32 (`mms.cfg`) и Chromium 85:**
    - Флаги Chromium 85 в `main.js`: `disable-breakpad`, `disable-logging`; на Windows также `ignore-gpu-blacklist`, `enable-gpu-rasterization`, `enable-oop-rasterization`, `enable-zero-copy`, `disable-features=CalculateNativeWinOcclusion`, `force-device-scale-factor=1` (отключается `--no-dpi`). На macOS агрессивные GPU-флаги, Windows-only флаги и принудительный `scale=1` пропущены для стабильности на CoreAnimation / Retina.
    - Параметры парсера `pepflashplayer.dll` 32.0.0.169 в `mms.cfg` (с бэкапом `mms.cfg.bak`, LF на macOS): `CacheSizeBindings=0`, `CacheSizeMetadata=0` (снятие лимита `QCache::resize`), `GCOption=-load=2.5,25,2.0,100,1.75,300,1.5`, `GCOption=-loadCeiling=1.25`, `GCOption=-gcwork=0.10`, `FullFramerateWhenInvisible=1`, `ScriptStuckTimeout=60`, `TimerJitterMicroseconds=0`, `EventJitterMicroseconds=0`, `AS3Hardening=0`, `AS3OSR=4`, `AssetCacheSize=0`, `AutoUpdateDisable=1`.
-   - Аппаратный вывод Flash: `wmode:"transparent"` → `wmode:"direct"`.
+   - `wmode` намеренно оставлен `"transparent"`: переключение на `"direct"` вызывает утечку памяти в `gpu-process` Chromium 85 / Pepper Flash 32 (~3+ ГБ при непрерывной перерисовке, например в «Глубинах ущелья»).
 
 3. **Electron / Angular и исправления:**
    - Авто-повышение приоритета `Pepper Plugin` (`High`) и `GPU` (`AboveNormal`) на Windows прямо из `main.js` (`UV_THREADPOOL_SIZE=16`, `spellcheck: false`; на macOS `setPriority` пропущен).
@@ -69,7 +69,7 @@ xattr -d com.apple.quarantine tgc-patch-macos-aarch64
 
 ### Запуск из терминала и флаги
 
-Без аргументов открывается интерактивный TUI (если есть терминал). В режиме `--cli` (или `-cli`) применяются **все 10 рекомендуемых пунктов**. Чтобы отключить отдельные функции, передайте `--no-*` (или `-no-*`):
+Без аргументов открывается интерактивный TUI (если есть терминал). В режиме `--cli` (или `-cli`) применяются **все 9 рекомендуемых пунктов**. Чтобы отключить отдельные функции, передайте `--no-*` (или `-no-*`):
 
 ```bash
 # Рекомендуемый патч целиком
@@ -86,7 +86,6 @@ tgc-patch -cli -no-slim -no-dpi
 | `--asar <PATH>` | Указать свой путь к `app.asar` |
 | `--no-slim` | Не вырезать dev-пакеты `node_modules` и ES5-бандлы из `app.asar` |
 | `--no-close-tgc` | Не закрывать запущенную игру автоматически перед патчем / откатом |
-| `--no-wmode` | Оставить `wmode:"transparent"` вместо `wmode:"direct"` |
 | `--no-http2` | Использовать HTTP/1.1 keep-alive вместо HTTP/2 |
 | `--no-auto-priority` | Отключить авто-повышение приоритета Flash и GPU |
 | `--no-hide-launcher` | Не скрывать окно лаунчера во время игры |
@@ -102,7 +101,7 @@ tgc-patch -cli -no-slim -no-dpi
 | `--clear-cache` | Удалить папку кэша `SwfFastCache` |
 | `-h`, `--help` | Показать справку |
 
-*Для обратной совместимости поддерживаются старые алиасы: `--slim`, `--close-tgc`, `--vk-friends-token`, `--keep-dpi`, `--keep-wmode`, `--keep-launcher`, `--keep-updater`.*
+*Для обратной совместимости поддерживаются старые алиасы: `--slim`, `--close-tgc`, `--vk-friends-token`, `--keep-dpi`, `--keep-wmode` / `--no-wmode` (no-op, `transparent` всегда по умолчанию), `--keep-launcher`, `--keep-updater`.*
 
 ### Сборка из исходников
 

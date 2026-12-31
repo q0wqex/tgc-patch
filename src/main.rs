@@ -39,7 +39,6 @@ fn print_help() {
     println!("DISABLE OPTIONS (all enabled by default):");
     println!("  --no-slim              Do not strip unused dev node_modules & ES5 bundles");
     println!("  --no-close-tgc         Do not automatically close running Tortuga Game Club");
-    println!("  --no-wmode             Keep wmode=\"transparent\" instead of wmode=\"direct\"");
     println!("  --no-http2             Use HTTP/1.1 keep-alive instead of HTTP/2 multiplexing");
     println!("  --no-auto-priority     Disable automatic Flash / GPU process priority boost");
     println!("  --no-hide-launcher     Keep launcher window visible during gameplay");
@@ -50,7 +49,7 @@ fn print_help() {
     println!();
     println!("LEGACY ALIASES:");
     println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
-    println!("  --keep-launcher, --keep-updater");
+    println!("  --no-wmode (no-op, transparent is default), --keep-launcher, --keep-updater");
 }
 
 fn dir_stats(dir: &Path) -> (usize, u64) {
@@ -193,7 +192,6 @@ fn run() -> Result<(), String> {
     let mut close_tgc = true;
     let mut vk_friends_token = true;
     let mut keep_dpi = false;
-    let mut keep_wmode = false;
     let mut keep_launcher = false;
     let mut keep_updater = false;
     let mut no_http2 = false;
@@ -227,7 +225,7 @@ fn run() -> Result<(), String> {
                 patch_flag_seen = true;
             }
             "no-wmode" | "keep-wmode" => {
-                keep_wmode = true;
+                // No-op: wmode="transparent" is now always preserved (wmode="direct" leaks GPU memory).
                 patch_flag_seen = true;
             }
             "no-hide-launcher" | "keep-launcher" => {
@@ -375,9 +373,6 @@ fn run() -> Result<(), String> {
         if !close_tgc {
             disabled.push("close-tgc");
         }
-        if keep_wmode {
-            disabled.push("wmode");
-        }
         if no_http2 {
             disabled.push("http2");
         }
@@ -400,7 +395,7 @@ fn run() -> Result<(), String> {
             disabled.push("lite-drones");
         }
         if disabled.is_empty() {
-            println!("[INFO] Preset: recommended (all 10 optimizations enabled)");
+            println!("[INFO] Preset: recommended (all 9 optimizations enabled)");
         } else {
             println!("[INFO] Preset: recommended minus [{}]", disabled.join(", "));
         }
@@ -445,7 +440,6 @@ fn run() -> Result<(), String> {
 
     let opts = PatchOptions {
         keep_dpi,
-        keep_wmode,
         keep_launcher,
         keep_updater,
         no_http2,
@@ -563,7 +557,7 @@ fn run() -> Result<(), String> {
         BTreeSet::new()
     };
 
-    // 8) Patch renderer bundles (wmode: direct, mute TGC.log, self-profile & friends cache)
+    // 8) Patch renderer bundles (mute TGC.log, self-profile & friends cache, VK dual-token)
     let bundles = archive.find_files_matching(|p| {
         p.starts_with("dist/main-es") && p.ends_with(".js") && !pruned.contains(p)
     });
@@ -571,17 +565,13 @@ fn run() -> Result<(), String> {
         if let Ok(b) = archive.read_file(&bundle_path) {
             let src = String::from_utf8_lossy(&b);
             let (patched, st) = patcher::patch_renderer_bundle(&src, &opts);
-            if st.wmode_hits > 0
-                || st.log_muted
+            if st.log_muted
                 || st.self_profile_cached
                 || st.friends_cached
                 || st.vk_friends_token
             {
                 overrides.insert(bundle_path.clone(), patched.into_bytes());
                 let mut tags = Vec::new();
-                if st.wmode_hits > 0 {
-                    tags.push(format!("wmode->direct x{}", st.wmode_hits));
-                }
                 if st.log_muted {
                     tags.push("mute TGC.log".to_string());
                 }

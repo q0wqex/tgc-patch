@@ -1,6 +1,5 @@
 pub struct PatchOptions {
     pub keep_dpi: bool,
-    pub keep_wmode: bool,
     pub keep_launcher: bool,
     pub keep_updater: bool,
     pub no_http2: bool,
@@ -70,11 +69,6 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         } else {
             "true"
         };
-        let wmode_val = if opts.keep_wmode {
-            "transparent"
-        } else {
-            "direct"
-        };
         let vk_tok_flag = if opts.vk_friends_token {
             "true"
         } else {
@@ -85,7 +79,6 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
             .replace("__TURBO_USE_HTTP2__", h2_flag)
             .replace("__TURBO_AUTO_PRIO__", prio_flag)
             .replace("__TURBO_LITE_DRONES__", lite_drones_flag)
-            .replace("__TURBO_WMODE__", wmode_val)
             .replace("__TURBO_VK_FRIENDS_TOKEN__", vk_tok_flag);
         out.push_str(&body);
     }
@@ -497,7 +490,6 @@ module.exports = new Logger();
 }
 
 pub struct RendererPatchStats {
-    pub wmode_hits: usize,
     pub log_muted: bool,
     pub self_profile_cached: bool,
     pub friends_cached: bool,
@@ -507,28 +499,16 @@ pub struct RendererPatchStats {
 pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, RendererPatchStats) {
     let mut out = src.to_string();
     let mut stats = RendererPatchStats {
-        wmode_hits: 0,
         log_muted: false,
         self_profile_cached: false,
         friends_cached: false,
         vk_friends_token: false,
     };
 
-    // 1) Hardware Flash output: wmode -> direct
-    if !opts.keep_wmode {
-        let n1 = out.matches("wmode:\"transparent\"").count();
-        if n1 > 0 {
-            out = out.replace("wmode:\"transparent\"", "wmode:\"direct\"");
-            stats.wmode_hits += n1;
-        }
-        let n2 = out.matches("wmode: \"transparent\"").count();
-        if n2 > 0 {
-            out = out.replace("wmode: \"transparent\"", "wmode: \"direct\"");
-            stats.wmode_hits += n2;
-        }
-    }
+    // Note: wmode is intentionally left as "transparent". Switching to "direct" triggers
+    // a severe Chromium 85 / Pepper Flash 32 gpu-process memory leak (~3+ GB on scrolling scenes).
 
-    // 2) Silence low-level Flash TGC.log() calls (saves IPC + disk writes; keep warn/error).
+    // 1) Silence low-level Flash TGC.log() calls (saves IPC + disk writes; keep warn/error).
     let log_es2015 = "logFromFlash(t,e){t<2?console.log(e):t<3?console.warn(e):console.error(e)}";
     if out.contains(log_es2015) {
         out = out.replace(
@@ -634,7 +614,6 @@ try {
 const TURBO_USE_HTTP2 = __TURBO_USE_HTTP2__;
 const TURBO_AUTO_PRIO = __TURBO_AUTO_PRIO__;
 const TURBO_LITE_DRONES = __TURBO_LITE_DRONES__;
-const TURBO_WMODE = '__TURBO_WMODE__';
 const TURBO_VK_FRIENDS_TOKEN = __TURBO_VK_FRIENDS_TOKEN__;
 const turboLiteDroneCache = new Map();
 const turboStats = {
@@ -2063,7 +2042,7 @@ function reimplementProtocols() {
         : 'native';
     log.info(
         '[tgc-patch] Active: gpuFlags=' + (process.platform === 'darwin' ? 'macos-safe' : 'win-perf') +
-        ', wmode=' + TURBO_WMODE +
+        ', wmode=transparent' +
         ', http2=' + TURBO_USE_HTTP2 +
         ', autoPrio=' + TURBO_AUTO_PRIO +
         ', liteDrones=' + TURBO_LITE_DRONES +

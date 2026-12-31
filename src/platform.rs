@@ -20,7 +20,7 @@ const MMS_LEGACY_MARKER: &str = "# tgc-turbo-patch";
 /// - `AS3OSR=4`: engage on-stack-replacement JIT sooner on hot UI loops
 #[cfg(target_os = "windows")]
 const MMS_CFG_CONTENT: &str = "\
-# tgc-patch v0.4.1\r\n\
+# tgc-patch v0.4.2\r\n\
 AutoUpdateDisable=1\r\n\
 AssetCacheSize=0\r\n\
 CacheSizeBindings=0\r\n\
@@ -37,7 +37,7 @@ AS3OSR=4\r\n";
 
 #[cfg(not(target_os = "windows"))]
 const MMS_CFG_CONTENT: &str = "\
-# tgc-patch v0.4.1\n\
+# tgc-patch v0.4.2\n\
 AutoUpdateDisable=1\n\
 AssetCacheSize=0\n\
 CacheSizeBindings=0\n\

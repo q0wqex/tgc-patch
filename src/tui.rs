@@ -71,7 +71,7 @@ struct OptSpec {
     recommended: bool,
 }
 
-const OPTS: [OptSpec; 10] = [
+const OPTS: [OptSpec; 9] = [
     OptSpec {
         title: "Облегчить архив (Slim)",
         desc: "Вырезает неиспользуемые dev-пакеты и старые ES5-скрипты из app.asar (~217 → ~50 МБ). Ускоряет запуск.",
@@ -84,13 +84,6 @@ const OPTS: [OptSpec; 10] = [
         desc: "Если Tortuga Game Club запущен, патчер сам аккуратно закроет его, чтобы app.asar не был заблокирован.",
         default_on: true,
         flag_when_off: "--no-close-tgc",
-        recommended: true,
-    },
-    OptSpec {
-        title: "Аппаратный Flash (direct)",
-        desc: "Меняет wmode=\"transparent\" на \"direct\". Игра рисуется напрямую через видеокарту — выше FPS и плавнее анимации.",
-        default_on: true,
-        flag_when_off: "--no-wmode",
         recommended: true,
     },
     OptSpec {
@@ -1936,9 +1929,8 @@ impl App {
         }
         y += 4;
 
-        // Row 5: VK friends token (8) and lite drones (9)
+        // Row 5: lite drones (8)
         self.draw_opt_row(cv, inner_x, y, col_w, 8);
-        self.draw_opt_row(cv, inner_x + col_w + gap, y, col_w, 9);
         y += 1;
 
         // Human-readable explanation box for focused option
@@ -2381,7 +2373,7 @@ mod tests {
     #[test]
     fn default_args_enable_recommended_only() {
         let app = App::new();
-        assert_eq!(app.recommended_counts(), (10, 10));
+        assert_eq!(app.recommended_counts(), (9, 9));
         assert_eq!(app.patch_args(), vec!["--cli"]);
     }
 
@@ -2401,14 +2393,13 @@ mod tests {
         for i in 0..OPTS.len() {
             app.enabled[i] = false;
         }
-        assert_eq!(app.recommended_counts(), (0, 10));
+        assert_eq!(app.recommended_counts(), (0, 9));
         assert_eq!(
             app.patch_args(),
             vec![
                 "--cli",
                 "--no-slim",
                 "--no-close-tgc",
-                "--no-wmode",
                 "--no-http2",
                 "--no-auto-priority",
                 "--no-hide-launcher",
