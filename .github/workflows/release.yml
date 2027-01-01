@@ -70,14 +70,8 @@ jobs:
               target/x86_64-apple-darwin/release/tgc-patch
             chmod +x dist/tgc-patch-macos
             lipo -info dist/tgc-patch-macos
-            # Transitional aliases for v0.4.0–v0.4.3 auto-updaters; safe to remove in v0.4.5+.
-            cp dist/tgc-patch-macos dist/tgc-patch-macos-aarch64
-            cp dist/tgc-patch-macos dist/tgc-patch-macos-x86_64
           else
             cp target/i686-pc-windows-msvc/release/tgc-patch.exe dist/tgc-patch-windows.exe
-            # Transitional aliases for v0.4.0–v0.4.3 auto-updaters; safe to remove in v0.4.5+.
-            cp dist/tgc-patch-windows.exe dist/tgc-patch-windows-x86_64.exe
-            cp dist/tgc-patch-windows.exe dist/tgc-patch-windows-x86.exe
           fi
           ls -lh dist/
 
@@ -116,18 +110,13 @@ jobs:
           WIN_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-windows.exe" | awk '{print $1}')
           MAC_SHA=$(sha256sum "cdn-dist/${TAG}/tgc-patch-macos" | awk '{print $1}')
 
-          # Transitional aliases share identical bytes/SHA-256 so v0.4.0–v0.4.3 can auto-update to v0.4.4.
           cat > cdn-dist/latest.json <<EOF
           {
             "tag": "${TAG}",
             "version": "${VER}",
             "assets": {
               "tgc-patch-windows.exe": { "sha256": "${WIN_SHA}" },
-              "tgc-patch-macos": { "sha256": "${MAC_SHA}" },
-              "tgc-patch-windows-x86_64.exe": { "sha256": "${WIN_SHA}" },
-              "tgc-patch-windows-x86.exe": { "sha256": "${WIN_SHA}" },
-              "tgc-patch-macos-aarch64": { "sha256": "${MAC_SHA}" },
-              "tgc-patch-macos-x86_64": { "sha256": "${MAC_SHA}" }
+              "tgc-patch-macos": { "sha256": "${MAC_SHA}" }
             }
           }
           EOF

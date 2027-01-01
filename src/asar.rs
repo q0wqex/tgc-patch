@@ -1,5 +1,5 @@
 use crate::json::{self, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -14,6 +14,7 @@ pub struct RepackStats {
 pub struct AsarArchive {
     file: File,
     data_offset: u64,
+    header_json_len: usize,
     header: Value,
 }
 
@@ -45,6 +46,7 @@ impl AsarArchive {
         Ok(Self {
             file,
             data_offset,
+            header_json_len: json_len,
             header,
         })
     }
@@ -139,7 +141,8 @@ impl AsarArchive {
         let mut prune = BTreeSet::new();
 
         // 1) Collect direct runtime package roots from app code (excluding tests & karma).
-        let mut roots: BTreeSet<String> = [
+        let mut roots: BTreeSet<String> = BTreeSet::new();
+        for s in [
             "alert-node",
             "auto-launch",
             "custom-electron-titlebar",
@@ -153,10 +156,9 @@ impl AsarArchive {
             "jquery",
             "socks5-https-client",
             "uuid",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        ] {
+            roots.insert(s.to_string());
+        }
 
         let app_sources = self.find_files_matching(|p| {
             if p.starts_with("node_modules/") || p.starts_with("test/") || p == "karma.conf.js" {
@@ -201,13 +203,21 @@ impl AsarArchive {
                 continue;
             }
             let pkg_root = format!("node_modules/{pkg}");
-            let pkg_jsons = self.find_files_matching(|p| {
-                if !p.starts_with(&pkg_root) || !p.ends_with("/package.json") {
-                    return false;
-                }
-                let rel = &p[pkg_root.len()..];
-                rel == "/package.json" || rel.starts_with("/node_modules/")
-            });
+            let mut pkg_jsons = Vec::new();
+            if let Ok(pkg_node) = self.lookup_entry(&pkg_root) {
+                walk_find(
+                    pkg_node,
+                    &pkg_root,
+                    &|p| {
+                        if !p.ends_with("/package.json") {
+                            return false;
+                        }
+                        let rel = &p[pkg_root.len()..];
+                        rel == "/package.json" || rel.starts_with("/node_modules/")
+                    },
+                    &mut pkg_jsons,
+                );
+            }
             for pj_path in pkg_jsons {
                 if let Ok(Some(bytes)) = self.read_file_if_exists(&pj_path) {
                     if let Ok(val) = json::from_slice(&bytes) {
@@ -266,19 +276,18 @@ impl AsarArchive {
     }
 
     pub fn repack_with_overrides_and_prune(
-        &mut self,
-        overrides: &BTreeMap<String, Vec<u8>>,
+        mut self,
+        overrides: &[(String, Vec<u8>)],
         pruned_prefixes: &BTreeSet<String>,
         out_path: &Path,
     ) -> Result<RepackStats, String> {
-        let mut new_header = self.header.clone();
         let mut plan: Vec<CopyPlan> = Vec::new();
         let mut cursor: u64 = 0;
         let mut files_kept = 0usize;
         let mut files_pruned = 0usize;
 
         walk_plan(
-            &mut new_header,
+            &mut self.header,
             "",
             overrides,
             pruned_prefixes,
@@ -305,7 +314,7 @@ impl AsarArchive {
             }
         }
 
-        let json_bytes = json::to_vec(&new_header);
+        let json_bytes = json::to_vec_with_capacity(&self.header, self.header_json_len);
         let json_len = json_bytes.len();
         let pad_len = (4 - (json_len % 4)) % 4;
         let padded_len = json_len + pad_len;
@@ -354,8 +363,7 @@ impl AsarArchive {
                         }
                     }
                     CopyPlan::Override { key } => {
-                        let data = overrides
-                            .get(&key)
+                        let data = find_override(overrides, &key)
                             .ok_or_else(|| format!("Missing override data for {key}"))?;
                         out.write_all(data)
                             .map_err(|e| format!("Write failed for override {key}: {e}"))?;
@@ -477,11 +485,18 @@ where
     }
 }
 
+fn find_override<'a>(overrides: &'a [(String, Vec<u8>)], key: &str) -> Option<&'a [u8]> {
+    overrides
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_slice())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_plan(
     node: &mut Value,
     prefix: &str,
-    overrides: &BTreeMap<String, Vec<u8>>,
+    overrides: &[(String, Vec<u8>)],
     pruned_prefixes: &BTreeSet<String>,
     plan: &mut Vec<CopyPlan>,
     cursor: &mut u64,
@@ -499,7 +514,7 @@ fn walk_plan(
         } else {
             format!("{prefix}/{name}")
         };
-        if pruned_prefixes.contains(&full) && !overrides.contains_key(&full) {
+        if pruned_prefixes.contains(&full) && find_override(overrides, &full).is_none() {
             if let Some(removed) = files.remove(&name) {
                 *files_pruned += count_leaf_files(&removed);
             }
@@ -546,7 +561,7 @@ fn walk_plan(
             .as_object_mut()
             .ok_or_else(|| format!("Invalid ASAR entry for {full}"))?;
 
-        if let Some(new_data) = overrides.get(&full) {
+        if let Some(new_data) = find_override(overrides, &full) {
             let new_size = new_data.len() as u64;
             obj.insert("offset".to_string(), Value::String(cursor.to_string()));
             obj.insert("size".to_string(), Value::from(new_size));

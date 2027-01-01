@@ -95,10 +95,15 @@ pub fn from_slice(bytes: &[u8]) -> Result<Value, String> {
     Ok(v)
 }
 
-pub fn to_vec(val: &Value) -> Vec<u8> {
-    let mut out = Vec::with_capacity(256);
+pub fn to_vec_with_capacity(val: &Value, cap: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cap);
     write_value(val, &mut out);
     out
+}
+
+#[cfg(test)]
+pub fn to_vec(val: &Value) -> Vec<u8> {
+    to_vec_with_capacity(val, 256)
 }
 
 const MAX_DEPTH: usize = 128;

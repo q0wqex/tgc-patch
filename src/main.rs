@@ -7,7 +7,7 @@ mod updater;
 
 use asar::AsarArchive;
 use patcher::PatchOptions;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -46,6 +46,7 @@ fn print_help() {
     println!("  --no-dpi               Do not force device-scale-factor=1");
     println!("  --no-vk-friends-token  Do not add separate VK friends token fix");
     println!("  --no-lite-drones       Keep full VipDrone.swf animations (disable lite drones)");
+    println!("  --no-fix-swf-timers    Disable SWF setTimeout leak, fork-bomb & avatar cache (100->6) fixes");
     println!();
     println!("LEGACY ALIASES:");
     println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
@@ -83,12 +84,17 @@ fn read_tgc_version(archive: &mut AsarArchive) -> String {
     "unknown".to_string()
 }
 
+fn fmt_mb(bytes: u64) -> String {
+    let hundredths = (bytes.saturating_mul(100).saturating_add(524_288)) / 1_048_576;
+    format!("{}.{:02}", hundredths / 100, hundredths % 100)
+}
+
 fn print_status(asar_path: &Path) {
     let bak_path = asar_path.with_extension("asar.bak");
     println!("=== tgc-patch v{VERSION} — Status ===");
     println!("app.asar: {}", asar_path.display());
     if let Ok(size) = fs::metadata(asar_path).map(|m| m.len()) {
-        println!("ASAR size: {:.2} MB", size as f64 / 1024.0 / 1024.0);
+        println!("ASAR size: {} MB", fmt_mb(size));
     }
 
     match AsarArchive::open(asar_path) {
@@ -113,6 +119,7 @@ fn print_status(asar_path: &Path) {
                 let prio = !cfg!(target_os = "macos") && main_js.contains("TURBO_AUTO_PRIO = true");
                 let dpi = !cfg!(target_os = "macos") && main_js.contains("force-device-scale-factor");
                 let lite_drones = main_js.contains("TURBO_LITE_DRONES = true");
+                let fix_swf_timers = main_js.contains("TURBO_FIX_SWF_TIMERS = true");
                 let gpu_profile =
                     if cfg!(target_os = "macos") && main_js.contains("process.platform !== 'darwin'")
                     {
@@ -121,7 +128,7 @@ fn print_status(asar_path: &Path) {
                         "GPU-perf"
                     };
                 println!(
-                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones}"
+                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones} | Fix SWF timers: {fix_swf_timers}"
                 );
             }
         }
@@ -132,11 +139,7 @@ fn print_status(asar_path: &Path) {
         "Backup: {}",
         if bak_path.is_file() {
             let sz = fs::metadata(&bak_path).map(|m| m.len()).unwrap_or(0);
-            format!(
-                "{} ({:.2} MB)",
-                bak_path.display(),
-                sz as f64 / 1024.0 / 1024.0
-            )
+            format!("{} ({} MB)", bak_path.display(), fmt_mb(sz))
         } else {
             "none".to_string()
         }
@@ -157,9 +160,9 @@ fn print_status(asar_path: &Path) {
         if cdir.is_dir() {
             let (f, b) = dir_stats(&cdir);
             println!(
-                "SwfFastCache: {} ({f} files, {:.2} MB)",
+                "SwfFastCache: {} ({f} files, {} MB)",
                 cdir.display(),
-                b as f64 / 1024.0 / 1024.0
+                fmt_mb(b)
             );
         } else {
             println!("SwfFastCache: not created yet");
@@ -178,7 +181,6 @@ fn pause_if_double_clicked(no_args: bool) {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
-    let no_args = args.len() == 1;
 
     let mut asar_arg: Option<PathBuf> = None;
     let mut restore = false;
@@ -197,6 +199,7 @@ fn run() -> Result<(), String> {
     let mut no_http2 = false;
     let mut no_auto_priority = false;
     let mut no_lite_drones = false;
+    let mut no_fix_swf_timers = false;
     let mut patch_flag_seen = false;
     let mut i = 1;
     while i < args.len() {
@@ -250,6 +253,10 @@ fn run() -> Result<(), String> {
             }
             "no-lite-drones" => {
                 no_lite_drones = true;
+                patch_flag_seen = true;
+            }
+            "no-fix-swf-timers" => {
+                no_fix_swf_timers = true;
                 patch_flag_seen = true;
             }
             // Legacy opt-in aliases (kept for backwards compatibility)
@@ -376,7 +383,7 @@ fn run() -> Result<(), String> {
         if no_http2 {
             disabled.push("http2");
         }
-        if no_auto_priority {
+        if no_auto_priority && !cfg!(target_os = "macos") {
             disabled.push("auto-priority");
         }
         if keep_launcher {
@@ -385,7 +392,7 @@ fn run() -> Result<(), String> {
         if keep_updater {
             disabled.push("quiet-updater");
         }
-        if keep_dpi {
+        if keep_dpi && !cfg!(target_os = "macos") {
             disabled.push("dpi");
         }
         if !vk_friends_token {
@@ -394,8 +401,15 @@ fn run() -> Result<(), String> {
         if no_lite_drones {
             disabled.push("lite-drones");
         }
+        if no_fix_swf_timers {
+            disabled.push("fix-swf-timers");
+        }
         if disabled.is_empty() {
-            println!("[INFO] Preset: recommended (all 9 optimizations enabled)");
+            if cfg!(target_os = "macos") {
+                println!("[INFO] Preset: recommended (all 8 macOS optimizations enabled)");
+            } else {
+                println!("[INFO] Preset: recommended (all 10 optimizations enabled)");
+            }
         } else {
             println!("[INFO] Preset: recommended minus [{}]", disabled.join(", "));
         }
@@ -406,31 +420,32 @@ fn run() -> Result<(), String> {
 
     // Anti-downgrade backup check: if current app.asar is unpatched (e.g. after a TGC update),
     // refresh app.asar.bak from the current app.asar instead of rolling back to an older version!
-    let current_is_unpatched = match AsarArchive::open(&asar_path) {
-        Ok(mut cur_ar) => match cur_ar.read_file("main.js") {
-            Ok(b) => !patcher::is_patched_main_js(&String::from_utf8_lossy(&b)),
-            Err(_) => false,
-        },
-        Err(_) => false,
-    };
-
     if !bak_path.is_file() {
         fs::copy(&asar_path, &bak_path)
             .map_err(|e| format!("Failed to create backup {}: {e}", bak_path.display()))?;
         println!("[OK] Backup created: {}", bak_path.display());
-    } else if current_is_unpatched {
-        let mut cur_ar = AsarArchive::open(&asar_path)?;
-        let cur_ver = read_tgc_version(&mut cur_ar);
-        fs::copy(&asar_path, &bak_path)
-            .map_err(|e| format!("Failed to refresh backup {}: {e}", bak_path.display()))?;
-        println!(
-            "[INFO] Detected updated/unpatched app.asar (v{cur_ver}) — refreshed app.asar.bak"
-        );
     } else {
-        println!(
-            "[INFO] Re-applying patch cleanly from backup: {}",
-            bak_path.display()
-        );
+        let updated_ver = match AsarArchive::open(&asar_path) {
+            Ok(mut cur_ar) => match cur_ar.read_file("main.js") {
+                Ok(b) if !patcher::is_patched_main_js(&String::from_utf8_lossy(&b)) => {
+                    Some(read_tgc_version(&mut cur_ar))
+                }
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        if let Some(cur_ver) = updated_ver {
+            fs::copy(&asar_path, &bak_path)
+                .map_err(|e| format!("Failed to refresh backup {}: {e}", bak_path.display()))?;
+            println!(
+                "[INFO] Detected updated/unpatched app.asar (v{cur_ver}) — refreshed app.asar.bak"
+            );
+        } else {
+            println!(
+                "[INFO] Re-applying patch cleanly from backup: {}",
+                bak_path.display()
+            );
+        }
     }
 
     let orig_size = fs::metadata(&bak_path).map(|m| m.len()).unwrap_or(0);
@@ -446,17 +461,18 @@ fn run() -> Result<(), String> {
         no_auto_priority,
         vk_friends_token,
         no_lite_drones,
+        no_fix_swf_timers,
     };
 
-    let mut overrides: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut overrides: Vec<(String, Vec<u8>)> = Vec::new();
 
     // 1) Patch main.js
     let main_bytes = archive.read_file("main.js")?;
     let main_src = String::from_utf8_lossy(&main_bytes);
     let patched_main = patcher::patch_main_js(&main_src, &opts)?;
-    overrides.insert("main.js".to_string(), patched_main.into_bytes());
+    overrides.push(("main.js".to_string(), patched_main.into_bytes()));
     println!(
-        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{} + {})",
+        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{}{} + {})",
         if no_http2 { " + h1" } else { " + h2" },
         if no_auto_priority || cfg!(target_os = "macos") {
             ""
@@ -469,6 +485,7 @@ fn run() -> Result<(), String> {
             " + scale=1"
         },
         if no_lite_drones { "" } else { " + lite-drones" },
+        if no_fix_swf_timers { "" } else { " + fix-swf-timers" },
         if cfg!(target_os = "macos") {
             "Chromium85 macOS-safe flags"
         } else {
@@ -481,7 +498,7 @@ fn run() -> Result<(), String> {
         let src = String::from_utf8_lossy(&bytes);
         let (patched, n) = patcher::patch_ipc_controller(&src, &opts);
         if n > 0 {
-            overrides.insert("js/ipc/IpcController.js".to_string(), patched.into_bytes());
+            overrides.push(("js/ipc/IpcController.js".to_string(), patched.into_bytes()));
             println!(
                 "[OK] Patched js/ipc/IpcController.js (game bgThrottling=false, skip game FCM, quiet IPC logs{})",
                 if keep_launcher {
@@ -498,10 +515,10 @@ fn run() -> Result<(), String> {
         let src = String::from_utf8_lossy(&bytes);
         let (patched, changed) = patcher::patch_update_handler(&src, &opts);
         if changed {
-            overrides.insert(
+            overrides.push((
                 "js/system/updateHandler.js".to_string(),
                 patched.into_bytes(),
-            );
+            ));
             println!("[OK] Patched js/system/updateHandler.js (disabled 6-min update polling)");
         }
     }
@@ -511,10 +528,10 @@ fn run() -> Result<(), String> {
         let src = String::from_utf8_lossy(&bytes);
         let (patched, changed) = patcher::patch_big_brother(&src);
         if changed {
-            overrides.insert(
+            overrides.push((
                 "js/bigBrother/BigBrotherController.js".to_string(),
                 patched.into_bytes(),
-            );
+            ));
             println!(
                 "[OK] Patched js/bigBrother/BigBrotherController.js (disabled dead 192.168.3.21 telemetry)"
             );
@@ -526,7 +543,7 @@ fn run() -> Result<(), String> {
         let src = String::from_utf8_lossy(&bytes);
         let (patched, changed) = patcher::patch_http_service(&src);
         if changed {
-            overrides.insert("js/net/HttpService.js".to_string(), patched.into_bytes());
+            overrides.push(("js/net/HttpService.js".to_string(), patched.into_bytes()));
             println!("[OK] Patched js/net/HttpService.js (O(N) Buffer.concat + resp error handling)");
         }
     }
@@ -536,7 +553,7 @@ fn run() -> Result<(), String> {
         let src = String::from_utf8_lossy(&bytes);
         let (patched, changed) = patcher::patch_logger(&src);
         if changed {
-            overrides.insert("js/Logger.js".to_string(), patched.into_bytes());
+            overrides.push(("js/Logger.js".to_string(), patched.into_bytes()));
             println!("[OK] Patched js/Logger.js (redact live tokens in system.log)");
         }
     }
@@ -548,7 +565,7 @@ fn run() -> Result<(), String> {
             let src = String::from_utf8_lossy(&bytes);
             let (patched, n) = patcher::patch_index_html_slim(&src);
             if n > 0 {
-                overrides.insert("dist/index.html".to_string(), patched.into_bytes());
+                overrides.push(("dist/index.html".to_string(), patched.into_bytes()));
                 println!("[OK] Patched dist/index.html (removed {n} ES5 nomodule script tags)");
             }
         }
@@ -570,7 +587,7 @@ fn run() -> Result<(), String> {
                 || st.friends_cached
                 || st.vk_friends_token
             {
-                overrides.insert(bundle_path.clone(), patched.into_bytes());
+                overrides.push((bundle_path.clone(), patched.into_bytes()));
                 let mut tags = Vec::new();
                 if st.log_muted {
                     tags.push("mute TGC.log".to_string());
@@ -591,13 +608,13 @@ fn run() -> Result<(), String> {
 
     let stats = archive.repack_with_overrides_and_prune(&overrides, &pruned, &asar_path)?;
     println!(
-        "[OK] Wrote {} ({:.2} MB -> {:.2} MB | {} files kept, {} pruned | header {:.2} MB)",
+        "[OK] Wrote {} ({} MB -> {} MB | {} files kept, {} pruned | header {} MB)",
         asar_path.display(),
-        orig_size as f64 / 1024.0 / 1024.0,
-        stats.bytes_written as f64 / 1024.0 / 1024.0,
+        fmt_mb(orig_size),
+        fmt_mb(stats.bytes_written),
         stats.files_kept,
         stats.files_pruned,
-        stats.header_json_bytes as f64 / 1024.0 / 1024.0
+        fmt_mb(stats.header_json_bytes as u64)
     );
 
     platform::apply_mms_cfg();
@@ -612,7 +629,6 @@ fn run() -> Result<(), String> {
     println!();
     println!("Done! Launch Tortuga Game Club normally.");
     println!("Tips: --status (inspect), --slim (shrink app.asar), --shortcut (skip launcher), --restore (undo)");
-    let _ = no_args;
     Ok(())
 }
 

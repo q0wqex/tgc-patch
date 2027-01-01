@@ -10,47 +10,49 @@ const MMS_LEGACY_MARKER: &str = "# tgc-turbo-patch";
 /// - `AssetCacheSize=0`: disable redundant Flash AssetCache (SwfFastCache handles caching)
 /// - `CacheSizeBindings=0`: unlimited TraitsBindings QCache (`0` -> `0xFFFFFFFF` in `QCache::resize`, default 32)
 /// - `CacheSizeMetadata=0`: unlimited Metadata QCache (`0` -> `0xFFFFFFFF` in `QCache::resize`, default 1)
-/// - `GCOption=-load=2.5,25,2.0,100,1.75,300,1.5`: relax MMgc load multiplier on large heaps (default drops to 1.125x >300MB)
-/// - `GCOption=-loadCeiling=1.25`: allow 1.25x headroom above table factor (default 1.15)
-/// - `GCOption=-gcwork=0.10`: react earlier when GC CPU share rises (default 0.25)
+/// - `GCOption=-load=2.0,200,1.5,500,1.35,1000,1.25`: smooth headroom on legitimate ~1 GB asset heap without 4 GB ballooning
+/// - `GCOption=-loadCeiling=1.25`: limit headroom above table factor
+/// - `GCOption=-gcwork=0.15`: keep GC pauses shorter while staying responsive
 /// - `FullFramerateWhenInvisible=1`: keep ENTER_FRAME/socket alive on Alt-Tab
 /// - `ScriptStuckTimeout=60`: avoid Error #1502 on heavy rooms/GC pauses (default 15s)
 /// - `TimerJitterMicroseconds=0` / `EventJitterMicroseconds=0`: disable 100us Spectre jitter
 /// - `AS3Hardening=0`: remove JIT constant-blinding overhead
 /// - `AS3OSR=4`: engage on-stack-replacement JIT sooner on hot UI loops
 #[cfg(target_os = "windows")]
-const MMS_CFG_CONTENT: &str = "\
-# tgc-patch v0.4.4\r\n\
-AutoUpdateDisable=1\r\n\
-AssetCacheSize=0\r\n\
-CacheSizeBindings=0\r\n\
-CacheSizeMetadata=0\r\n\
-GCOption=-load=2.5,25,2.0,100,1.75,300,1.5\r\n\
-GCOption=-loadCeiling=1.25\r\n\
-GCOption=-gcwork=0.10\r\n\
-FullFramerateWhenInvisible=1\r\n\
-ScriptStuckTimeout=60\r\n\
-TimerJitterMicroseconds=0\r\n\
-EventJitterMicroseconds=0\r\n\
-AS3Hardening=0\r\n\
-AS3OSR=4\r\n";
+const MMS_CFG_CONTENT: &str = concat!(
+    "# tgc-patch v", env!("CARGO_PKG_VERSION"), "\r\n",
+    "AutoUpdateDisable=1\r\n",
+    "AssetCacheSize=0\r\n",
+    "CacheSizeBindings=0\r\n",
+    "CacheSizeMetadata=0\r\n",
+    "GCOption=-load=2.0,200,1.5,500,1.35,1000,1.25\r\n",
+    "GCOption=-loadCeiling=1.25\r\n",
+    "GCOption=-gcwork=0.15\r\n",
+    "FullFramerateWhenInvisible=1\r\n",
+    "ScriptStuckTimeout=60\r\n",
+    "TimerJitterMicroseconds=0\r\n",
+    "EventJitterMicroseconds=0\r\n",
+    "AS3Hardening=0\r\n",
+    "AS3OSR=4\r\n",
+);
 
 #[cfg(not(target_os = "windows"))]
-const MMS_CFG_CONTENT: &str = "\
-# tgc-patch v0.4.4\n\
-AutoUpdateDisable=1\n\
-AssetCacheSize=0\n\
-CacheSizeBindings=0\n\
-CacheSizeMetadata=0\n\
-GCOption=-load=2.5,25,2.0,100,1.75,300,1.5\n\
-GCOption=-loadCeiling=1.25\n\
-GCOption=-gcwork=0.10\n\
-FullFramerateWhenInvisible=1\n\
-ScriptStuckTimeout=60\n\
-TimerJitterMicroseconds=0\n\
-EventJitterMicroseconds=0\n\
-AS3Hardening=0\n\
-AS3OSR=4\n";
+const MMS_CFG_CONTENT: &str = concat!(
+    "# tgc-patch v", env!("CARGO_PKG_VERSION"), "\n",
+    "AutoUpdateDisable=1\n",
+    "AssetCacheSize=0\n",
+    "CacheSizeBindings=0\n",
+    "CacheSizeMetadata=0\n",
+    "GCOption=-load=2.0,200,1.5,500,1.35,1000,1.25\n",
+    "GCOption=-loadCeiling=1.25\n",
+    "GCOption=-gcwork=0.15\n",
+    "FullFramerateWhenInvisible=1\n",
+    "ScriptStuckTimeout=60\n",
+    "TimerJitterMicroseconds=0\n",
+    "EventJitterMicroseconds=0\n",
+    "AS3Hardening=0\n",
+    "AS3OSR=4\n",
+);
 
 pub fn default_asar_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -187,7 +189,8 @@ pub fn restore_mms_cfg() {
 
 #[cfg(target_os = "windows")]
 pub fn apply_windows_gpu_pref(asar_path: &Path) {
-    use std::process::Command;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
     let Some(exe) = executable_for_asar(asar_path) else {
         return;
     };
@@ -203,6 +206,9 @@ pub fn apply_windows_gpu_pref(asar_path: &Path) {
             "GpuPreference=2;",
             "/f",
         ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
         .status();
     if status.map(|s| s.success()).unwrap_or(false) {
         println!("[OK] Windows DirectX High Performance GPU preference set.");
@@ -214,7 +220,8 @@ pub fn apply_windows_gpu_pref(_asar_path: &Path) {}
 
 #[cfg(target_os = "windows")]
 pub fn restore_windows_gpu_pref(asar_path: &Path) {
-    use std::process::Command;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
     let Some(exe) = executable_for_asar(asar_path) else {
         return;
     };
@@ -226,6 +233,9 @@ pub fn restore_windows_gpu_pref(asar_path: &Path) {
             &exe.to_string_lossy(),
             "/f",
         ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
         .status();
     println!("[OK] Windows DirectX GPU preference removed.");
 }
@@ -299,10 +309,14 @@ pub fn create_direct_shortcut(asar_path: &Path) -> Result<PathBuf, String> {
             wd = work_dir.to_string_lossy().replace('\'', "''"),
             icon = icon_str,
         );
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps])
-            .status()
-            .map_err(|e| format!("Failed to invoke PowerShell: {e}"))?;
+        let status = {
+            use std::os::windows::process::CommandExt;
+            Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps])
+                .creation_flags(0x0800_0000)
+                .status()
+                .map_err(|e| format!("Failed to invoke PowerShell: {e}"))?
+        };
         if !status.success() {
             return Err("PowerShell shortcut creation failed".to_string());
         }
@@ -357,8 +371,8 @@ fn tgc_is_running(exe: &Path) -> bool {
         }
         match cmd.output() {
             Ok(o) => String::from_utf8_lossy(&o.stdout)
-                .to_lowercase()
-                .contains(&name.to_lowercase()),
+                .to_ascii_lowercase()
+                .contains(&name.to_ascii_lowercase()),
             Err(_) => false,
         }
     }

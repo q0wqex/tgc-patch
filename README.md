@@ -17,7 +17,7 @@
    - Windows (7–11, 32/64-bit): `tgc-patch-windows.exe` *(на Win10/11 — TUI, на Win7/8.1 — автоматически CLI-режим)*
    - macOS (Apple Silicon и Intel): `tgc-patch-macos`
 2. Запустите его двойным кликом. Откроется компактный терминальный интерфейс (работает и клавиатура, и мышь).
-3. Нажмите **«ПРОПАТЧИТЬ»** (`Enter` или клик). Все **9 рекомендуемых** пунктов уже включены — если игра запущена, патчер сам аккуратно её закроет. В разделе *«Расширенные настройки»* можно снять галочку с любой функции и прочитать её понятное описание.
+3. Нажмите **«ПРОПАТЧИТЬ»** (`Enter` или клик). Все **10 рекомендуемых** пунктов уже включены — если игра запущена, патчер сам аккуратно её закроет. В разделе *«Расширенные настройки»* можно снять галочку с любой функции и прочитать её понятное описание.
 4. Запустите Аватарию как обычно.
 
 Остальные кнопки: **«Откатить»** возвращает оригинал, **«Очистить кэш»** удаляет скачанные файлы, **«Статус»** показывает версию и состояние патча, **«Ярлык»** создаёт ярлык прямого запуска Аватарии в обход лаунчера.
@@ -50,7 +50,7 @@ xattr -d com.apple.quarantine tgc-patch-macos
 
 2. **Тюнинг Adobe Pepper Flash 32 (`mms.cfg`) и Chromium 85:**
    - Флаги Chromium 85 в `main.js`: `disable-breakpad`, `disable-logging`; на Windows также `ignore-gpu-blacklist`, `enable-gpu-rasterization`, `enable-oop-rasterization`, `enable-zero-copy`, `disable-features=CalculateNativeWinOcclusion`, `force-device-scale-factor=1` (отключается `--no-dpi`). На macOS агрессивные GPU-флаги, Windows-only флаги и принудительный `scale=1` пропущены для стабильности на CoreAnimation / Retina.
-   - Параметры парсера `pepflashplayer.dll` 32.0.0.169 в `mms.cfg` (с бэкапом `mms.cfg.bak`, LF на macOS): `CacheSizeBindings=0`, `CacheSizeMetadata=0` (снятие лимита `QCache::resize`), `GCOption=-load=2.5,25,2.0,100,1.75,300,1.5`, `GCOption=-loadCeiling=1.25`, `GCOption=-gcwork=0.10`, `FullFramerateWhenInvisible=1`, `ScriptStuckTimeout=60`, `TimerJitterMicroseconds=0`, `EventJitterMicroseconds=0`, `AS3Hardening=0`, `AS3OSR=4`, `AssetCacheSize=0`, `AutoUpdateDisable=1`.
+   - Параметры парсера `pepflashplayer.dll` 32.0.0.169 в `mms.cfg` (с бэкапом `mms.cfg.bak`, LF на macOS): `CacheSizeBindings=0`, `CacheSizeMetadata=0` (снятие лимита `QCache::resize`), `GCOption=-load=2.0,200,1.5,500,1.35,1000,1.25`, `GCOption=-loadCeiling=1.25`, `GCOption=-gcwork=0.15`, `FullFramerateWhenInvisible=1`, `ScriptStuckTimeout=60`, `TimerJitterMicroseconds=0`, `EventJitterMicroseconds=0`, `AS3Hardening=0`, `AS3OSR=4`, `AssetCacheSize=0`, `AutoUpdateDisable=1`.
    - `wmode` намеренно оставлен `"transparent"`: переключение на `"direct"` вызывает утечку памяти в `gpu-process` Chromium 85 / Pepper Flash 32 (~3+ ГБ при непрерывной перерисовке, например в «Глубинах ущелья»).
 
 3. **Electron / Angular и исправления:**
@@ -59,6 +59,7 @@ xattr -d com.apple.quarantine tgc-patch-macos
    - Отключение 6-минутного поллинга апдейтера и мёртвой телеметрии InfluxDB (`192.168.3.21:8086`), `O(N)` `Buffer.concat` и обработка ошибок в `HttpService.js`, защита от зависания `GET_REQUEST` / `POST_REQUEST`, отбрасывание `?query` у локальных файлов `tgc.el`.
    - Двухтокенный режим для VK (`friends.get` / `users.get`), защита от пустого `bdate`, локальный профиль игрока, 2-минутный кэш списка друзей, тихие `TGC.log` и маскирование живых токенов в `system.log`.
    - **Облегчение VIP-дронов (`VipDrone.swf`) на лету** (включено по умолчанию, отключается `--no-lite-drones`): убирает `PlaceObject3` с `blendMode="layer"` (50 тегов), замораживает 553 вложенные анимации и скрипты `VipDrone_fla.*` на 1-м кадре, включает `cacheAsBitmap=1` на 7 состояниях `Drone*F/B` (~4.0 МБ → ~0.6 МБ, `408 365` → `9 183` `PlaceObject2`). Оригинал на диске не изменяется.
+   - **Фикс утечек `setTimeout`, форк-бомб, мусора со сцены SWF и кэша скелетов на лету** (включено по умолчанию, отключается `--no-fix-swf-timers`): разбирает `DoABC`-байткод любых `/swf/*.swf` (без `app/*.swf`), вставляет проверку `if (!stage) return;` в замыкания `setTimeout`/`setInterval` (убирает «зомби»-таймеры после ухода из локаций, например `P_anim_16` в `GardenNY`), обезвреживает безусловные двойные вызовы `setTimeout` в `Lighting_*` (`Vip`, `TVMedium`, `MusicCenterBlock`, `ReceiverBlack`, `TvHomeTheater2021`), вырезает забытые разработчиками объекты с корневой сцены (и схлопывает зацикленные 2-кадровые таймлайны вроде `AvatarAnimation.swf` до 1 кадра) в библиотеках `/swf/*.swf`, а также ограничивает глобальный кэш скелетов аватаров в `pnz-city_*.swf` (`100 → 6`), устраняя фризы при движении мыши и утечку ОЗУ. Декомпрессия выполняется асинхронно в пуле libuv, оригинал на диске не изменяется.
 
 4. **Архитектура патчера:**
    - **0 внешних зависимостей** — кроссплатформенный ретро-TUI (`src/tui.rs`, ANSI/VT100, поддержка мыши и 256-color fallback для macOS `Terminal.app`) и строгий RFC 8259 JSON-парсер (`src/json.rs`) написаны на чистом Rust `std`.
@@ -68,7 +69,7 @@ xattr -d com.apple.quarantine tgc-patch-macos
 
 ### Запуск из терминала и флаги
 
-Без аргументов открывается интерактивный TUI (если есть терминал). В режиме `--cli` (или `-cli`) применяются **все 9 рекомендуемых пунктов**. Чтобы отключить отдельные функции, передайте `--no-*` (или `-no-*`):
+Без аргументов открывается интерактивный TUI (если есть терминал). В режиме `--cli` (или `-cli`) применяются **все 10 рекомендуемых пунктов**. Чтобы отключить отдельные функции, передайте `--no-*` (или `-no-*`):
 
 ```bash
 # Рекомендуемый патч целиком
@@ -92,6 +93,7 @@ tgc-patch -cli -no-slim -no-dpi
 | `--no-dpi` | Не форсировать `device-scale-factor=1` (для 4K / Retina) |
 | `--no-vk-friends-token` | Отключить отдельный токен VK для друзей и соседей |
 | `--no-lite-drones` | Не облегчать `VipDrone.swf` (оставить полные анимации дронов) |
+| `--no-fix-swf-timers` | Отключить исправление утечек `setTimeout`, форк-бомб, очистку сцены `/swf/` и лимит кэша скелетов |
 | `--shortcut` | Создать ярлык прямого запуска Аватарии (`app=1`, без окна лаунчера) |
 | `--check-update` | Проверить наличие новой версии на GitHub |
 | `--update` | Скачать и установить новую версию с GitHub (с проверкой SHA-256) |
