@@ -1,3 +1,15 @@
+pub const ALL_NOTIF_CATS: &[&str] = &[
+    "login",
+    "request_sent",
+    "invite_result",
+    "friend_help",
+    "gifts",
+    "shop",
+    "pets",
+    "rent",
+    "misc",
+];
+
 pub struct PatchOptions {
     pub keep_dpi: bool,
     pub keep_launcher: bool,
@@ -7,7 +19,8 @@ pub struct PatchOptions {
     pub vk_friends_token: bool,
     pub no_lite_drones: bool,
     pub no_fix_swf_timers: bool,
-    pub hide_info_notifs: bool,
+    pub mute_notifs: Vec<String>,
+    pub editable_transfer: bool,
 }
 
 pub const PATCH_MARKER_PREFIX: &str = "TGC_TURBO_PATCH_";
@@ -76,7 +89,16 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         } else {
             "true"
         };
-        let hide_notifs_flag = if opts.hide_info_notifs {
+        let mute_notifs_js = {
+            let quoted: Vec<String> = opts
+                .mute_notifs
+                .iter()
+                .filter(|c| ALL_NOTIF_CATS.contains(&c.as_str()))
+                .map(|c| format!("\"{c}\""))
+                .collect();
+            format!("[{}]", quoted.join(","))
+        };
+        let editable_transfer_flag = if opts.editable_transfer {
             "true"
         } else {
             "false"
@@ -92,7 +114,8 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
             .replace("__TURBO_AUTO_PRIO__", prio_flag)
             .replace("__TURBO_LITE_DRONES__", lite_drones_flag)
             .replace("__TURBO_FIX_SWF_TIMERS__", fix_timers_flag)
-            .replace("__TURBO_HIDE_INFO_NOTIFS__", hide_notifs_flag)
+            .replace("__TURBO_MUTE_NOTIFS__", &mute_notifs_js)
+            .replace("__TURBO_EDITABLE_TRANSFER__", editable_transfer_flag)
             .replace("__TURBO_VK_FRIENDS_TOKEN__", vk_tok_flag);
         out.push_str(&body);
     }
@@ -458,7 +481,7 @@ mod tests {
         assert!(rp.starts_with("/* TGC_TURBO_PATCH_PROTO */"));
         assert!(rp.contains("__TURBO_USE_HTTP2__"));
         assert!(rp.contains("__TURBO_FIX_SWF_TIMERS__"));
-        assert!(rp.contains("__TURBO_HIDE_INFO_NOTIFS__"));
+        assert!(rp.contains("__TURBO_MUTE_NOTIFS__"));
         assert!(rp.contains("turboPatchAbcHideInfoNotifs"));
         assert!(rp.contains("turboFixSwfTimers"));
         assert!(rp.contains("function reimplementProtocols()"));

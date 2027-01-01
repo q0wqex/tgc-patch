@@ -16,7 +16,9 @@ const TURBO_USE_HTTP2 = __TURBO_USE_HTTP2__;
 const TURBO_AUTO_PRIO = __TURBO_AUTO_PRIO__;
 const TURBO_LITE_DRONES = __TURBO_LITE_DRONES__;
 const TURBO_FIX_SWF_TIMERS = __TURBO_FIX_SWF_TIMERS__;
-const TURBO_HIDE_INFO_NOTIFS = __TURBO_HIDE_INFO_NOTIFS__;
+const TURBO_MUTE_NOTIFS = new Set(__TURBO_MUTE_NOTIFS__);
+const TURBO_HIDE_INFO_NOTIFS = TURBO_MUTE_NOTIFS.size > 0;
+const TURBO_EDITABLE_TRANSFER = __TURBO_EDITABLE_TRANSFER__;
 const TURBO_AVATAR_CACHE_LIMIT = 6;
 const TURBO_SWF_SANITIZE_VER = 2;
 const TURBO_VK_FRIENDS_TOKEN = __TURBO_VK_FRIENDS_TOKEN__;
@@ -66,6 +68,7 @@ const turboStats = {
     rootPlacesRemoved: 0,
     avatarCacheHits: 0,
     notifsMuted: 0,
+    editableTransferHits: 0,
     errors: 0
 };
 let turboLastLoggedOps = 0;
@@ -107,6 +110,7 @@ function turboLogStats(tag) {
         ' rootPlaces=' + turboStats.rootPlacesRemoved +
         ' avatarCacheHits=' + turboStats.avatarCacheHits +
         ' notifsMuted=' + turboStats.notifsMuted +
+        ' editableTransferHits=' + turboStats.editableTransferHits +
         ' ramMem=' + (turboRamBytes / 1048576).toFixed(1) + 'MB' +
         ' errors=' + turboStats.errors
     );
@@ -1697,35 +1701,47 @@ function turboPatchAbcAvatarCache(abc, limit) {
     return { patches: patches, origLimit: origLimit, newLimit: limit, cinitPatched: cinitPatched };
 }
 
-const TURBO_HIDE_NOTIF_KEYS = new Set([
-    'buddyOnlineTitle', 'buddyOnlineMessage',
-    'craftFriendRequestCreated',
-    'weddingCancelledMessage',
-    'senderBirthdayNotifyMessage',
-    'senderWeddingBeachNotifyMessage',
-    'makeGiftNotificationMessage',
-    'makeOfflineGiftNotificationMessage',
-    'buyCompleteMessage',
-    'specialOfferBuyMessage',
-    'newPetCongratulations',
-    'removePetNotificationMessage',
-    'takeGiftMessage',
-    'chatDecorSaveModelMessage',
-    'transferGameItemsDescription',
-    'transferGameResourcesDescription',
-    'iceRinkRentNotificationTitle',
-    'iceRinkHockeyRentNotificationTitle',
-    'snowboardRaceRentNotificationTitle',
-    'mobileAdPublic',
-    'mobileSaveAppearanceMessage',
-    'fd16GiveTrophyMessage',
-    'fd24GiveTrophyMessage',
-    'fd25GiveTrophyMessage'
-]);
+const TURBO_NOTIF_CATEGORY_KEYS = {
+    login: ['buddyOnlineTitle', 'buddyOnlineMessage'],
+    gifts: ['makeGiftNotificationMessage', 'makeOfflineGiftNotificationMessage', 'takeGiftMessage'],
+    shop: ['buyCompleteMessage', 'specialOfferBuyMessage'],
+    pets: ['newPetCongratulations', 'removePetNotificationMessage'],
+    rent: ['iceRinkRentNotificationTitle', 'iceRinkHockeyRentNotificationTitle', 'snowboardRaceRentNotificationTitle'],
+    misc: [
+        'craftFriendRequestCreated',
+        'weddingCancelledMessage',
+        'senderBirthdayNotifyMessage',
+        'senderWeddingBeachNotifyMessage',
+        'chatDecorSaveModelMessage',
+        'transferGameItemsDescription',
+        'transferGameResourcesDescription',
+        'mobileAdPublic',
+        'mobileSaveAppearanceMessage',
+        'fd16GiveTrophyMessage',
+        'fd24GiveTrophyMessage',
+        'fd25GiveTrophyMessage'
+    ]
+};
+
+function turboBuildMuteNotifKeySet() {
+    const keys = new Set();
+    for (const cat of Object.keys(TURBO_NOTIF_CATEGORY_KEYS)) {
+        if (TURBO_MUTE_NOTIFS.has(cat)) {
+            const list = TURBO_NOTIF_CATEGORY_KEYS[cat];
+            for (let i = 0; i < list.length; i++) keys.add(list[i]);
+        }
+    }
+    return keys;
+}
 
 function turboPatchAbcHideInfoNotifs(abc) {
-    if (!abc || abc.length < 32) return null;
+    if (!abc || abc.length < 32 || TURBO_MUTE_NOTIFS.size === 0) return null;
     if (abc.indexOf('buddyOnlineTitle') < 0 || abc.indexOf('buddyOnlineMessage') < 0) return null;
+    const muteKeySet = turboBuildMuteNotifKeySet();
+    const muteRequestSent = TURBO_MUTE_NOTIFS.has('request_sent');
+    const muteFriendHelp = TURBO_MUTE_NOTIFS.has('friend_help');
+    const muteInviteResult = TURBO_MUTE_NOTIFS.has('invite_result');
+    if (muteKeySet.size === 0 && !muteRequestSent && !muteFriendHelp && !muteInviteResult) return null;
     try {
         let p = 4;
         let r;
@@ -1757,9 +1773,9 @@ function turboPatchAbcHideInfoNotifs(abc) {
             if (s === 'friendHelpRequestSendedMessage') strFriendHelp = i;
             if (s === 'userConfirm') strUserConfirm = i;
             if (s === 'iconType') strIconType = i;
-            if (TURBO_HIDE_NOTIF_KEYS.has(s)) targetStrIds.add(i);
+            if (muteKeySet.has(s)) targetStrIds.add(i);
         }
-        if (strBuddyTitle < 0 || strBuddyMsg < 0 || targetStrIds.size === 0) return null;
+        if (strBuddyTitle < 0 || strBuddyMsg < 0) return null;
         const nNs = u30();
         for (let i = 1; i < nNs; i++) { p += 1; u30(); }
         const nNss = u30();
@@ -1960,44 +1976,50 @@ function turboPatchAbcHideInfoNotifs(abc) {
         }
 
         // 2) "Request sent" popup inside confirm() (27+ action types: "...получит твой запрос через мгновение")
-        for (let i = 0; i < confirmCandidates.length; i++) {
-            const c = confirmCandidates[i];
-            const ops = c.ops;
-            for (let j = 0; j < ops.length; j++) {
-                const o = ops[j];
-                if (o.op === 0x4f && o.arg1 === notifyMn && o.arg2 === 2) {
-                    pushPopPatch(c.codeStart, o, 3);
+        if (muteRequestSent) {
+            for (let i = 0; i < confirmCandidates.length; i++) {
+                const c = confirmCandidates[i];
+                const ops = c.ops;
+                for (let j = 0; j < ops.length; j++) {
+                    const o = ops[j];
+                    if (o.op === 0x4f && o.arg1 === notifyMn && o.arg2 === 2) {
+                        pushPopPatch(c.codeStart, o, 3);
+                    }
                 }
             }
         }
 
         // 3) friendHelpRequestSendedMessage direct enqueue calls
         if (addNotifMn >= 0) {
-            for (let i = 0; i < friendHelpCandidates.length; i++) {
-                const c = friendHelpCandidates[i];
-                const ops = c.ops;
-                for (let j = 0; j < ops.length; j++) {
-                    if (ops[j].op === 0x2c && ops[j].arg1 === strFriendHelp) {
-                        for (let k = j + 1; k < ops.length; k++) {
-                            if (ops[k].op === 0x4f && ops[k].arg1 === addNotifMn && ops[k].arg2 === 1) {
-                                pushPopPatch(c.codeStart, ops[k], 2);
-                                break;
+            if (muteFriendHelp) {
+                for (let i = 0; i < friendHelpCandidates.length; i++) {
+                    const c = friendHelpCandidates[i];
+                    const ops = c.ops;
+                    for (let j = 0; j < ops.length; j++) {
+                        if (ops[j].op === 0x2c && ops[j].arg1 === strFriendHelp) {
+                            for (let k = j + 1; k < ops.length; k++) {
+                                if (ops[k].op === 0x4f && ops[k].arg1 === addNotifMn && ops[k].arg2 === 1) {
+                                    pushPopPatch(c.codeStart, ops[k], 2);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
             // 4) Custom result panel callback (e.g. NY27TeaInvitationResultPanel: "принял/приняла приглашение")
-            for (let i = 0; i < resultPanelCandidates.length; i++) {
-                const c = resultPanelCandidates[i];
-                const ops = c.ops;
-                for (let j = 1; j < ops.length - 1; j++) {
-                    if (
-                        ops[j - 1].op === 0x46 && ops[j - 1].arg2 === 3 &&
-                        ops[j].op === 0x4f && ops[j].arg1 === addNotifMn && ops[j].arg2 === 1 &&
-                        ops[j + 1].op === 0x47
-                    ) {
-                        pushPopPatch(c.codeStart, ops[j], 2);
+            if (muteInviteResult) {
+                for (let i = 0; i < resultPanelCandidates.length; i++) {
+                    const c = resultPanelCandidates[i];
+                    const ops = c.ops;
+                    for (let j = 1; j < ops.length - 1; j++) {
+                        if (
+                            ops[j - 1].op === 0x46 && ops[j - 1].arg2 === 3 &&
+                            ops[j].op === 0x4f && ops[j].arg1 === addNotifMn && ops[j].arg2 === 1 &&
+                            ops[j + 1].op === 0x47
+                        ) {
+                            pushPopPatch(c.codeStart, ops[j], 2);
+                        }
                     }
                 }
             }
@@ -2009,18 +2031,574 @@ function turboPatchAbcHideInfoNotifs(abc) {
     }
 }
 
+function turboPatchAbcEditableTransfer(abc) {
+    if (!abc || abc.length < 32) return null;
+    if (abc.indexOf('TransferResourceNumericStepperBg@ui') < 0) return null;
+    try {
+        let p = 4;
+        let r;
+        const u30Buf = (v) => Buffer.from(turboWriteU30(v));
+        const u30 = () => {
+            r = turboReadU30(abc, p);
+            if (!r) throw new Error('eof');
+            p = r[1];
+            return r[0];
+        };
+        const skipTraits = () => {
+            const tc = u30();
+            const traits = [];
+            for (let t = 0; t < tc; t++) {
+                const nameIdx = u30();
+                const kindByte = abc[p++];
+                const kind = kindByte & 0x0f;
+                if (kind === 0 || kind === 6) {
+                    u30();
+                    const typeIdx = u30();
+                    const vidx = u30();
+                    if (vidx !== 0) p += 1;
+                    traits.push({ kind, nameIdx, typeIdx, val: 0 });
+                } else if (kind === 1 || kind === 2 || kind === 3) {
+                    u30();
+                    const midx = u30();
+                    traits.push({ kind, nameIdx, typeIdx: 0, val: midx });
+                } else if (kind === 4 || kind === 5) {
+                    u30();
+                    const val = u30();
+                    traits.push({ kind, nameIdx, typeIdx: 0, val });
+                } else {
+                    throw new Error('bad trait kind');
+                }
+                if ((kindByte >> 4) & 0x04) {
+                    const mc = u30();
+                    for (let m = 0; m < mc; m++) u30();
+                }
+            }
+            return traits;
+        };
+
+        // Constant pool
+        const nInt = u30();
+        for (let i = 1; i < nInt; i++) u30();
+        const nUint = u30();
+        for (let i = 1; i < nUint; i++) u30();
+        const nDbl = u30();
+        if (nDbl > 1) p += (nDbl - 1) * 8;
+
+        const nStr = u30();
+        let strBg = -1;
+        let strDigits = -1;
+        let strEmpty = 0;
+        for (let i = 1; i < nStr; i++) {
+            const sl = u30();
+            const s = abc.toString('utf8', p, p + sl);
+            p += sl;
+            if (s === 'TransferResourceNumericStepperBg@ui') strBg = i;
+            else if (s === '0-9') strDigits = i;
+            else if (s === '') strEmpty = i;
+        }
+        if (strBg < 0 || strDigits < 0) return null;
+
+        const nNs = u30();
+        const nsNames = [''];
+        for (let i = 1; i < nNs; i++) {
+            p += 1;
+            const si = u30();
+            // We only need public/package matching via multiname checks
+            nsNames.push(si);
+        }
+        const nNss = u30();
+        for (let i = 1; i < nNss; i++) {
+            const c = u30();
+            for (let j = 0; j < c; j++) u30();
+        }
+
+        // Re-read string table indices for multiname name resolution
+        const strMap = new Map();
+        {
+            let sp = 4;
+            const ru = () => {
+                const rr = turboReadU30(abc, sp);
+                if (!rr) throw new Error('eof');
+                sp = rr[1];
+                return rr[0];
+            };
+            const ni = ru(); for (let i = 1; i < ni; i++) ru();
+            const nu = ru(); for (let i = 1; i < nu; i++) ru();
+            const nd = ru(); if (nd > 1) sp += (nd - 1) * 8;
+            const ns = ru();
+            for (let i = 1; i < ns; i++) {
+                const sl = ru();
+                const s = abc.toString('utf8', sp, sp + sl);
+                sp += sl;
+                strMap.set(i, s);
+            }
+        }
+        const nsStr = (nsIdx) => (nsIdx > 0 && nsIdx < nsNames.length ? (strMap.get(nsNames[nsIdx]) || '') : '');
+
+        const mnFull = [''];
+        const mnInfo = [{ kind: 0, ns: '', name: '' }];
+        const nMn = u30();
+        for (let i = 1; i < nMn; i++) {
+            const kind = abc[p++];
+            let ns = '';
+            let nm = '';
+            if (kind === 7 || kind === 13) {
+                const nsi = u30();
+                const nmi = u30();
+                ns = nsStr(nsi);
+                nm = strMap.get(nmi) || '';
+            } else if (kind === 9 || kind === 14) {
+                const nmi = u30();
+                u30();
+                nm = strMap.get(nmi) || '';
+            } else if (kind === 15 || kind === 16) {
+                const nmi = u30();
+                nm = strMap.get(nmi) || '';
+            } else if (kind === 17 || kind === 18) {
+                nm = '*';
+            } else if (kind === 27 || kind === 28) {
+                u30();
+                nm = '*';
+            } else if (kind === 29) {
+                u30();
+                const pc = u30();
+                for (let j = 0; j < pc; j++) u30();
+            } else {
+                throw new Error('bad mn kind');
+            }
+            mnInfo.push({ kind, ns, name: nm });
+            mnFull.push(ns ? (ns + ':' + nm) : nm);
+        }
+
+        const findQName = (ns, nm) => {
+            for (let i = 1; i < mnInfo.length; i++) {
+                const m = mnInfo[i];
+                if (m.kind === 7 && m.ns === ns && m.name === nm) return i;
+            }
+            return -1;
+        };
+
+        const mnTextField = findQName('flash.text', 'TextField');
+        const mnTextFieldType = findQName('flash.text', 'TextFieldType');
+        const mnINPUT = findQName('', 'INPUT');
+        const mnTextFieldAutoSize = findQName('flash.text', 'TextFieldAutoSize');
+        const mnNONE = findQName('', 'NONE');
+        const mnEvent = findQName('flash.events', 'Event');
+        const mnCHANGE = findQName('', 'CHANGE');
+        const mnFocusEvent = findQName('flash.events', 'FocusEvent');
+        const mnFOCUS_OUT = findQName('', 'FOCUS_OUT');
+        const mnType = findQName('', 'type');
+        const mnRestrict = findQName('', 'restrict');
+        const mnMaxChars = findQName('', 'maxChars');
+        const mnSelectable = findQName('', 'selectable');
+        const mnMouseEnabled = findQName('', 'mouseEnabled');
+        const mnMultiline = findQName('', 'multiline');
+        const mnWordWrap = findQName('', 'wordWrap');
+        const mnAutoSize = findQName('', 'autoSize');
+        const mnWidth = findQName('', 'width');
+        const mnHeight = findQName('', 'height');
+        const mnAddEventListener = findQName('', 'addEventListener');
+        const mnCurrentTarget = findQName('', 'currentTarget');
+        const mnParent = findQName('', 'parent');
+        const mnText = findQName('', 'text');
+        const mnParseInt = findQName('', 'parseInt');
+        const mnIsNaN = findQName('', 'isNaN');
+        const mnMaxValue = findQName('', 'maxValue');
+        const mnValue = findQName('', 'value');
+        const mnVoid = findQName('', 'void');
+        const mnObject = findQName('', 'Object');
+        if (
+            mnTextField < 0 || mnTextFieldType < 0 || mnINPUT < 0 ||
+            mnTextFieldAutoSize < 0 || mnNONE < 0 || mnEvent < 0 || mnCHANGE < 0 ||
+            mnFocusEvent < 0 || mnFOCUS_OUT < 0 || mnType < 0 || mnRestrict < 0 ||
+            mnMaxChars < 0 || mnSelectable < 0 || mnMouseEnabled < 0 ||
+            mnMultiline < 0 || mnWordWrap < 0 || mnAutoSize < 0 ||
+            mnWidth < 0 || mnHeight < 0 || mnAddEventListener < 0 ||
+            mnCurrentTarget < 0 || mnParent < 0 || mnText < 0 ||
+            mnParseInt < 0 || mnIsNaN < 0 || mnMaxValue < 0 || mnValue < 0 ||
+            mnVoid < 0 || mnObject < 0
+        ) return null;
+
+        // Methods section
+        const methodsCountPos = p;
+        const nMeth = u30();
+        const methodsCountEnd = p;
+        for (let i = 0; i < nMeth; i++) {
+            const pc = u30();
+            u30();
+            for (let j = 0; j < pc; j++) u30();
+            u30();
+            const fl = abc[p++];
+            if (fl & 0x08) {
+                const oc = u30();
+                for (let j = 0; j < oc; j++) { u30(); p += 1; }
+            }
+            if (fl & 0x80) {
+                for (let j = 0; j < pc; j++) u30();
+            }
+        }
+        const methodsEnd = p;
+
+        // Metadata
+        const nMeta = u30();
+        for (let i = 0; i < nMeta; i++) {
+            u30();
+            const ic = u30();
+            for (let j = 0; j < ic; j++) { u30(); u30(); }
+        }
+
+        // Instances
+        const nCls = u30();
+        const instances = [];
+        for (let i = 0; i < nCls; i++) {
+            const nameIdx = u30();
+            const superIdx = u30();
+            const fl = abc[p++];
+            if (fl & 0x08) u30();
+            const ifc = u30();
+            for (let j = 0; j < ifc; j++) u30();
+            u30();
+            const traits = skipTraits();
+            instances.push({ nameIdx, superIdx, traits });
+        }
+
+        // Classes
+        for (let i = 0; i < nCls; i++) { u30(); skipTraits(); }
+
+        // Scripts
+        const nScr = u30();
+        for (let i = 0; i < nScr; i++) { u30(); skipTraits(); }
+
+        // Method bodies
+        const bodiesCountPos = p;
+        const nBodies = u30();
+        const bodiesCountEnd = p;
+        const bodies = new Map();
+        for (let i = 0; i < nBodies; i++) {
+            const bodyStart = p;
+            const midx = u30();
+            const maxStack = u30();
+            const localCount = u30();
+            const initScope = u30();
+            const maxScope = u30();
+            const codeLenPos = p;
+            const codeLen = u30();
+            const codeStart = p;
+            p += codeLen;
+            const codeEnd = p;
+            const excCount = u30();
+            for (let j = 0; j < excCount; j++) { u30(); u30(); u30(); u30(); u30(); }
+            skipTraits();
+            const bodyEnd = p;
+            bodies.set(midx, {
+                bodyStart, bodyEnd,
+                maxStack, localCount, initScope, maxScope,
+                codeLenPos, codeStart, codeEnd, excCount
+            });
+        }
+
+        // Locate the class whose drawNumericStepperBg uses 'TransferResourceNumericStepperBg@ui'
+        let targetInst = null;
+        for (let i = 0; i < instances.length; i++) {
+            const inst = instances[i];
+            let hasDrawBg = false;
+            let createLabelM = -1;
+            for (let j = 0; j < inst.traits.length; j++) {
+                const tr = inst.traits[j];
+                if (tr.kind !== 1) continue;
+                const tnm = mnInfo[tr.nameIdx] ? mnInfo[tr.nameIdx].name : '';
+                if (tnm === 'createStepperLabel') {
+                    createLabelM = tr.val;
+                } else if (tnm === 'drawNumericStepperBg') {
+                    const b = bodies.get(tr.val);
+                    if (!b) continue;
+                    // Scan for pushstring strBg
+                    const needle = Buffer.concat([Buffer.from([0x2c]), u30Buf(strBg)]);
+                    if (abc.slice(b.codeStart, b.codeEnd).indexOf(needle) >= 0) {
+                        hasDrawBg = true;
+                    }
+                }
+            }
+            if (hasDrawBg && createLabelM >= 0) {
+                targetInst = { inst, createLabelM };
+                break;
+            }
+        }
+        if (!targetInst) return null;
+
+        // Find base class (superIdx) and read _value private multiname from `get value`
+        const baseInst = instances.find((x) => x.nameIdx === targetInst.inst.superIdx);
+        if (!baseInst) return null;
+        let getValueM = -1;
+        for (let j = 0; j < baseInst.traits.length; j++) {
+            const tr = baseInst.traits[j];
+            if (tr.kind === 2 && mnInfo[tr.nameIdx] && mnInfo[tr.nameIdx].name === 'value') {
+                getValueM = tr.val;
+                break;
+            }
+        }
+        if (getValueM < 0) return null;
+        const getValBody = bodies.get(getValueM);
+        if (!getValBody) return null;
+        // Pattern in `get value`: getlocal_0(d0) pushscope(30) getlocal_0(d0) getproperty(66) <_value> getproperty(66) <value> returnvalue(48)
+        let mnValueObj = -1;
+        {
+            const code = abc.slice(getValBody.codeStart, getValBody.codeEnd);
+            if (code.length >= 6 && code[0] === 0xd0 && code[1] === 0x30 && code[2] === 0xd0 && code[3] === 0x66) {
+                const rr = turboReadU30(code, 4);
+                if (rr) mnValueObj = rr[0];
+            }
+        }
+        if (mnValueObj < 0) return null;
+
+        const labelBody = bodies.get(targetInst.createLabelM);
+        if (!labelBody || labelBody.excCount !== 0) return null;
+        const origCode = abc.slice(labelBody.codeStart, labelBody.codeEnd);
+        if (origCode.length < 2 || origCode[origCode.length - 1] !== 0x48 || origCode[origCode.length - 2] !== 0xd5) {
+            // Expect `setlocal_1 (d5) ... returnvalue (48)`
+            // Verify last two bytes: getlocal_1 (d1), returnvalue (48)
+            if (origCode[origCode.length - 1] !== 0x48 || origCode[origCode.length - 2] !== 0xd1) {
+                return null;
+            }
+        }
+        if (origCode[origCode.length - 1] !== 0x48 || origCode[origCode.length - 2] !== 0xd1) {
+            return null;
+        }
+
+        // Helper to emit AVM2 bytecode arrays
+        const emit = () => {
+            const parts = [];
+            const b = (...xs) => parts.push(Buffer.from(xs));
+            const u = (v) => parts.push(u30Buf(v));
+            const opMn = (op, mn) => { b(op); u(mn); };
+            const opMnU = (op, mn, argc) => { b(op); u(mn); u(argc); };
+            const s24 = (val) => {
+                const buf = Buffer.allocUnsafe(3);
+                buf[0] = val & 0xff;
+                buf[1] = (val >> 8) & 0xff;
+                buf[2] = (val >> 16) & 0xff;
+                parts.push(buf);
+            };
+            return { parts, b, u, opMn, opMnU, s24, build: () => Buffer.concat(parts) };
+        };
+
+        // New method indices appended at the end of methods[] (no index shifting!)
+        const onChangeM = nMeth;
+        const onFocusOutM = nMeth + 1;
+        const baseClassMn = targetInst.inst.superIdx;
+        const childInitScope = labelBody.initScope + 1;
+        const childMaxScope = childInitScope + 1;
+
+        const buildHandlerCode = (isFocusOut) => {
+            const e = emit();
+            // Prologue: getlocal_0, pushscope
+            e.b(0xd0, 0x30);
+            // var tf:TextField = e.currentTarget as TextField; if (!tf) return;
+            e.b(0xd1); // getlocal_1 (e)
+            e.opMn(0x66, mnCurrentTarget);
+            e.opMn(0x86, mnTextField); // astype TextField
+            e.opMn(0x80, mnTextField); // coerce TextField
+            e.b(0xd6); // setlocal_2 (tf)
+            e.b(0xd2, 0x20, 0x14); e.s24(1); // ifne +1
+            e.b(0x47); // returnvoid
+            // var st:Base = tf.parent as Base; if (!st) return;
+            e.b(0xd2);
+            e.opMn(0x66, mnParent);
+            e.opMn(0x86, baseClassMn);
+            e.opMn(0x80, baseClassMn);
+            e.b(0xd7); // setlocal_3 (st)
+            e.b(0xd3, 0x20, 0x14); e.s24(1); // ifne +1
+            e.b(0x47); // returnvoid
+            // var s:String = tf.text;
+            e.b(0xd2);
+            e.opMn(0x66, mnText);
+            e.b(0x85); // coerce_s
+            e.b(0x63, 4); // setlocal 4 (s)
+
+            // If !isFocusOut and s == "": st._value.value = 0; return;
+            let patchEmptyJmp = -1;
+            let curLen = () => e.parts.reduce((a, x) => a + x.length, 0);
+            if (!isFocusOut) {
+                e.b(0x62, 4, 0x2c); e.u(strEmpty); // getlocal 4, pushstring ""
+                e.b(0x14); // ifne
+                patchEmptyJmp = curLen();
+                e.s24(0);
+                const emptyBodyStart = curLen();
+                e.b(0xd3);
+                e.opMn(0x66, mnValueObj);
+                e.b(0x24, 0);
+                e.opMn(0x61, mnValue);
+                e.b(0x47); // returnvoid
+                const emptyBodyEnd = curLen();
+                const delta = emptyBodyEnd - emptyBodyStart;
+                // Write delta into placeholder s24
+                const pBuf = Buffer.allocUnsafe(3);
+                pBuf[0] = delta & 0xff;
+                pBuf[1] = (delta >> 8) & 0xff;
+                pBuf[2] = (delta >> 16) & 0xff;
+                let off = 0;
+                for (let k = 0; k < e.parts.length; k++) {
+                    if (off === patchEmptyJmp) {
+                        e.parts[k] = pBuf;
+                        break;
+                    }
+                    off += e.parts[k].length;
+                }
+            }
+
+            // var d:Number = parseInt(s, 10);
+            e.opMn(0x5d, mnParseInt);
+            e.b(0x62, 4, 0x24, 10);
+            e.opMnU(0x46, mnParseInt, 2);
+            e.b(0x75); // convert_d
+            e.b(0x63, 5); // setlocal 5 (d)
+
+            // if (isNaN(d) || d < 0) d = 0;
+            const e2 = emit();
+            e2.b(0x24, 0, 0x75, 0x63, 5); // pushbyte 0, convert_d, setlocal 5
+            const zeroBlock = e2.build();
+
+            const e3 = emit();
+            e3.b(0x62, 5, 0x73, 0x63, 6); // getlocal 5, convert_i, setlocal 6 (n)
+            e3.b(0xd3); e3.opMn(0x66, mnMaxValue); e3.b(0x73, 0x63, 7); // m = st.maxValue
+            const cmpTail = emit();
+            if (isFocusOut) {
+                // if (n > m) n = m; st.value = n; return;
+                cmpTail.b(0x62, 6, 0x62, 7, 0x16); cmpTail.s24(4); // ifle +4 (skip getlocal 7; setlocal 6 = 4 bytes)
+                cmpTail.b(0x62, 7, 0x63, 6);
+                cmpTail.b(0xd3, 0x62, 6); cmpTail.opMn(0x61, mnValue);
+                cmpTail.b(0x47);
+            } else {
+                // if (n > m) { st.value = m; return; } st._value.value = n; return;
+                const setInner = emit();
+                setInner.b(0xd3); setInner.opMn(0x66, mnValueObj); setInner.b(0x62, 6); setInner.opMn(0x61, mnValue); setInner.b(0x47);
+                const setMax = emit();
+                setMax.b(0xd3, 0x62, 7); setMax.opMn(0x61, mnValue); setMax.b(0x47);
+                const setMaxBuf = setMax.build();
+                cmpTail.b(0x62, 6, 0x62, 7, 0x16); cmpTail.s24(setMaxBuf.length); // ifle skip setMax
+                cmpTail.parts.push(setMaxBuf);
+                cmpTail.parts.push(setInner.build());
+            }
+            const afterZero = Buffer.concat([e3.build(), cmpTail.build()]);
+
+            // isNaN(d) -> jump to zeroBlock
+            const eJumpOverZero = emit();
+            eJumpOverZero.b(0x10); eJumpOverZero.s24(zeroBlock.length); // jump over zeroBlock
+            const jumpOverZeroBuf = eJumpOverZero.build();
+
+            const eLtZero = emit();
+            eLtZero.b(0x62, 5, 0x24, 0, 0x15); eLtZero.s24(jumpOverZeroBuf.length); // iflt -> zeroBlock
+            const ltZeroBuf = eLtZero.build();
+
+            e.opMn(0x5d, mnIsNaN);
+            e.b(0x62, 5);
+            e.opMnU(0x46, mnIsNaN, 1);
+            e.b(0x11); e.s24(ltZeroBuf.length + jumpOverZeroBuf.length); // iftrue -> zeroBlock
+            e.parts.push(ltZeroBuf);
+            e.parts.push(jumpOverZeroBuf);
+            e.parts.push(zeroBlock);
+            e.parts.push(afterZero);
+            return e.build();
+        };
+
+        const onChangeCode = buildHandlerCode(false);
+        const onFocusOutCode = buildHandlerCode(true);
+
+        // Build new createStepperLabel code: insert TextField setup right before `returnvalue` (last byte).
+        const patchLabel = emit();
+        // Stack has `tf` (local_1) on top right before returnvalue
+        // Configure tf as single-line numeric input field positioned right of arrows (x=40..122)
+        patchLabel.b(0xd1); patchLabel.opMn(0x60, mnTextFieldType); patchLabel.opMn(0x66, mnINPUT); patchLabel.opMn(0x61, mnType);
+        patchLabel.b(0xd1, 0x2c); patchLabel.u(strDigits); patchLabel.opMn(0x61, mnRestrict);
+        patchLabel.b(0xd1, 0x24, 9); patchLabel.opMn(0x61, mnMaxChars);
+        patchLabel.b(0xd1, 0x26); patchLabel.opMn(0x61, mnSelectable);
+        patchLabel.b(0xd1, 0x26); patchLabel.opMn(0x61, mnMouseEnabled);
+        patchLabel.b(0xd1, 0x27); patchLabel.opMn(0x61, mnMultiline);
+        patchLabel.b(0xd1, 0x27); patchLabel.opMn(0x61, mnWordWrap);
+        patchLabel.b(0xd1); patchLabel.opMn(0x60, mnTextFieldAutoSize); patchLabel.opMn(0x66, mnNONE); patchLabel.opMn(0x61, mnAutoSize);
+        patchLabel.b(0xd1, 0x24, 82); patchLabel.opMn(0x61, mnWidth);
+        patchLabel.b(0xd1, 0x24, 28); patchLabel.opMn(0x61, mnHeight);
+        // tf.addEventListener(Event.CHANGE, onChange);
+        patchLabel.b(0xd1); patchLabel.opMn(0x60, mnEvent); patchLabel.opMn(0x66, mnCHANGE);
+        patchLabel.b(0x40); patchLabel.u(onChangeM);
+        patchLabel.opMnU(0x4f, mnAddEventListener, 2);
+        // tf.addEventListener(FocusEvent.FOCUS_OUT, onFocusOut);
+        patchLabel.b(0xd1); patchLabel.opMn(0x60, mnFocusEvent); patchLabel.opMn(0x66, mnFOCUS_OUT);
+        patchLabel.b(0x40); patchLabel.u(onFocusOutM);
+        patchLabel.opMnU(0x4f, mnAddEventListener, 2);
+        const newLabelCode = Buffer.concat([origCode.slice(0, origCode.length - 1), patchLabel.build(), Buffer.from([0x48])]);
+
+        // Helper to encode a method_info(e:Object):void with no name/flags
+        const buildMethodInfo = () => Buffer.concat([
+            u30Buf(1),
+            u30Buf(mnVoid),
+            u30Buf(mnObject),
+            u30Buf(0),
+            Buffer.from([0])
+        ]);
+
+        // Helper to encode a method_body
+        const buildMethodBody = (midx, maxStack, localCount, initScope, maxScope, code) => Buffer.concat([
+            u30Buf(midx),
+            u30Buf(maxStack),
+            u30Buf(localCount),
+            u30Buf(initScope),
+            u30Buf(maxScope),
+            u30Buf(code.length),
+            code,
+            u30Buf(0), // exception_count
+            u30Buf(0)  // trait_count
+        ]);
+
+        const newLabelBody = buildMethodBody(
+            targetInst.createLabelM,
+            Math.max(labelBody.maxStack, 4),
+            Math.max(labelBody.localCount, 2),
+            labelBody.initScope,
+            Math.max(labelBody.maxScope, childInitScope),
+            newLabelCode
+        );
+        const onChangeBody = buildMethodBody(onChangeM, 4, 8, childInitScope, childMaxScope, onChangeCode);
+        const onFocusOutBody = buildMethodBody(onFocusOutM, 4, 8, childInitScope, childMaxScope, onFocusOutCode);
+
+        // Rebuild ABC with:
+        //  - method_count + 2 and 2 appended method_info entries
+        //  - body_count + 2, replaced createStepperLabel body, and 2 appended method_body entries
+        const outAbc = Buffer.concat([
+            abc.slice(0, methodsCountPos),
+            u30Buf(nMeth + 2),
+            abc.slice(methodsCountEnd, methodsEnd),
+            buildMethodInfo(),
+            buildMethodInfo(),
+            abc.slice(methodsEnd, bodiesCountPos),
+            u30Buf(nBodies + 2),
+            abc.slice(bodiesCountEnd, labelBody.bodyStart),
+            newLabelBody,
+            abc.slice(labelBody.bodyEnd),
+            onChangeBody,
+            onFocusOutBody
+        ]);
+
+        return { abc: outAbc };
+    } catch (_) {
+        return null;
+    }
+}
+
 function turboFixAvatarCacheFromBody(body, ver) {
     try {
         if (!body || body.length < 12) return null;
         const wantAvatar = TURBO_FIX_SWF_TIMERS && body.indexOf('removeSkeleton') >= 0;
         const wantNotifs = TURBO_HIDE_INFO_NOTIFS && body.indexOf('buddyOnlineTitle') >= 0;
-        if (!wantAvatar && !wantNotifs) return null;
+        const wantTransfer = TURBO_EDITABLE_TRANSFER && body.indexOf('TransferResourceNumericStepperBg@ui') >= 0;
+        if (!wantAvatar && !wantNotifs && !wantTransfer) return null;
         const nbits = body[0] >> 3;
         const hdrEnd = ((5 + 4 * nbits + 7) >> 3) + 4;
         if (hdrEnd > body.length) return null;
 
         let pos = hdrEnd;
         while (pos + 2 <= body.length) {
+            const tagStart = pos;
             const th = body.readUInt16LE(pos);
             pos += 2;
             const tc = th >> 6;
@@ -2038,23 +2616,36 @@ function turboFixAvatarCacheFromBody(body, ver) {
                 const tb = body.slice(tbStart, tbStart + tl);
                 const nul = tb.indexOf(0, 4);
                 if (nul > 0 && nul + 1 < tb.length) {
-                    const tagAbcOffset = tbStart + nul + 1;
-                    const abcSlice = tb.slice(nul + 1);
-                    const resAv = wantAvatar ? turboPatchAbcAvatarCache(abcSlice, TURBO_AVATAR_CACHE_LIMIT) : null;
-                    const resNf = wantNotifs ? turboPatchAbcHideInfoNotifs(abcSlice) : null;
+                    const abcOrig = tb.slice(nul + 1);
+                    const resAv = wantAvatar ? turboPatchAbcAvatarCache(abcOrig, TURBO_AVATAR_CACHE_LIMIT) : null;
+                    const resNf = wantNotifs ? turboPatchAbcHideInfoNotifs(abcOrig) : null;
+                    let abcWork = abcOrig;
                     if (resAv || resNf) {
-                        const outBody = Buffer.from(body);
+                        abcWork = Buffer.from(abcOrig);
                         const apply = (patches) => {
                             for (let i = 0; i < patches.length; i++) {
                                 const patch = patches[i];
-                                const dst = tagAbcOffset + patch.absOff;
+                                const dst = patch.absOff;
                                 for (let j = 0; j < patch.bytes.length; j++) {
-                                    outBody[dst + j] = patch.bytes[j];
+                                    abcWork[dst + j] = patch.bytes[j];
                                 }
                             }
                         };
                         if (resAv) apply(resAv.patches);
                         if (resNf) apply(resNf.patches);
+                    }
+                    const resTr = wantTransfer ? turboPatchAbcEditableTransfer(abcWork) : null;
+                    if (resAv || resNf || resTr) {
+                        let outBody;
+                        if (resTr) {
+                            const newTagPayload = Buffer.concat([tb.slice(0, nul + 1), resTr.abc]);
+                            const newTag = turboEncodeSwfTag(82, newTagPayload);
+                            outBody = Buffer.concat([body.slice(0, tagStart), newTag[0], newTag[1], body.slice(pos)]);
+                        } else {
+                            const tagAbcOffset = tbStart + nul + 1;
+                            outBody = Buffer.from(body);
+                            abcWork.copy(outBody, tagAbcOffset);
+                        }
                         const swfHdr = Buffer.allocUnsafe(8);
                         swfHdr.write('FWS', 0, 'ascii');
                         swfHdr[3] = ver;
@@ -2063,7 +2654,8 @@ function turboFixAvatarCacheFromBody(body, ver) {
                             buf: Buffer.concat([swfHdr, outBody]),
                             origLimit: resAv ? resAv.origLimit : 0,
                             newLimit: resAv ? resAv.newLimit : 0,
-                            mutedNotifs: resNf ? resNf.mutedNotifs : 0
+                            mutedNotifs: resNf ? resNf.mutedNotifs : 0,
+                            editableTransfer: resTr ? 1 : 0
                         };
                     }
                 }
@@ -2342,10 +2934,12 @@ function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
                 if (res) {
                     if (res.newLimit > 0) turboStats.avatarCacheHits += 1;
                     if (res.mutedNotifs > 0) turboStats.notifsMuted += res.mutedNotifs;
+                    if (res.editableTransfer > 0) turboStats.editableTransferHits += 1;
                     log.info(
                         '[tgc-patch][pnz-city] ' + entry.rel +
                         (res.newLimit > 0 ? ' maxSkeletons ' + res.origLimit + ' -> ' + res.newLimit : '') +
                         (res.mutedNotifs > 0 ? ' mutedNotifs=' + res.mutedNotifs : '') +
+                        (res.editableTransfer > 0 ? ' editableTransfer=1' : '') +
                         ' (' + (Date.now() - t0) + ' ms)'
                     );
                 } else {
@@ -2913,10 +3507,12 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
                             if (res) {
                                 if (res.newLimit > 0) turboStats.avatarCacheHits += 1;
                                 if (res.mutedNotifs > 0) turboStats.notifsMuted += res.mutedNotifs;
+                                if (res.editableTransfer > 0) turboStats.editableTransferHits += 1;
                                 log.info(
                                     '[tgc-patch][pnz-city] ' + entry.rel +
                                     (res.newLimit > 0 ? ' maxSkeletons ' + res.origLimit + ' -> ' + res.newLimit : '') +
                                     (res.mutedNotifs > 0 ? ' mutedNotifs=' + res.mutedNotifs : '') +
+                                    (res.editableTransfer > 0 ? ' editableTransfer=1' : '') +
                                     ' (' + (Date.now() - t0) + ' ms)'
                                 );
                                 deliver(res.buf);
@@ -3083,7 +3679,7 @@ function reimplementProtocols() {
         ', autoPrio=' + TURBO_AUTO_PRIO +
         ', liteDrones=' + TURBO_LITE_DRONES +
         ', fixSwfTimers=' + TURBO_FIX_SWF_TIMERS +
-        ', hideInfoNotifs=' + TURBO_HIDE_INFO_NOTIFS +
+        ', muteNotifs=' + Array.from(TURBO_MUTE_NOTIFS).join(',') +
         ', dpi=' + dpiVal +
         ', vkFriendsToken=' + TURBO_VK_FRIENDS_TOKEN +
         ', threadpool=' + (process.env.UV_THREADPOOL_SIZE || 'default')

@@ -49,7 +49,10 @@ fn print_help() {
     println!("  --no-fix-swf-timers    Disable SWF setTimeout leak, fork-bomb & avatar cache (100->6) fixes");
     println!();
     println!("OPTIONAL (disabled by default):");
-    println!("  --hide-info-notifs     Hide useless info-only notifications (friend login, craft sent, etc.)");
+    println!("  --hide-info-notifs     Alias: hide all info-only notification categories");
+    println!("  --mute-notifs <LIST>   Comma-separated categories to mute (login,request_sent,invite_result,");
+    println!("                         friend_help,gifts,shop,pets,rent,misc)");
+    println!("  --editable-transfer    Allow typing numbers directly in resource transfer fields");
     println!();
     println!("LEGACY ALIASES:");
     println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
@@ -92,6 +95,24 @@ fn fmt_mb(bytes: u64) -> String {
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
+fn extract_js_array_items(src: &str, marker: &str) -> Vec<String> {
+    let Some(pos) = src.find(marker) else {
+        return Vec::new();
+    };
+    let rest = &src[pos + marker.len()..];
+    let Some(start) = rest.find('[') else {
+        return Vec::new();
+    };
+    let Some(end) = rest[start..].find(']') else {
+        return Vec::new();
+    };
+    rest[start + 1..start + end]
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn print_status(asar_path: &Path) {
     let bak_path = asar_path.with_extension("asar.bak");
     println!("=== tgc-patch v{VERSION} — Status ===");
@@ -123,7 +144,9 @@ fn print_status(asar_path: &Path) {
                 let dpi = !cfg!(target_os = "macos") && main_js.contains("force-device-scale-factor");
                 let lite_drones = main_js.contains("TURBO_LITE_DRONES = true");
                 let fix_swf_timers = main_js.contains("TURBO_FIX_SWF_TIMERS = true");
-                let hide_info_notifs = main_js.contains("TURBO_HIDE_INFO_NOTIFS = true");
+                let mute_notifs = extract_js_array_items(&main_js, "TURBO_MUTE_NOTIFS = new Set(");
+                let hide_info_notifs = !mute_notifs.is_empty();
+                let editable_transfer = main_js.contains("TURBO_EDITABLE_TRANSFER = true");
                 let gpu_profile =
                     if cfg!(target_os = "macos") && main_js.contains("process.platform !== 'darwin'")
                     {
@@ -131,8 +154,13 @@ fn print_status(asar_path: &Path) {
                     } else {
                         "GPU-perf"
                     };
+                let notifs_str = if hide_info_notifs {
+                    mute_notifs.join(",")
+                } else {
+                    "none".to_string()
+                };
                 println!(
-                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones} | Fix SWF timers: {fix_swf_timers} | Hide info notifs: {hide_info_notifs}"
+                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones} | Fix SWF timers: {fix_swf_timers} | Mute notifs: {notifs_str} | Editable transfer: {editable_transfer}"
                 );
             }
         }
@@ -204,7 +232,8 @@ fn run() -> Result<(), String> {
     let mut no_auto_priority = false;
     let mut no_lite_drones = false;
     let mut no_fix_swf_timers = false;
-    let mut hide_info_notifs = false;
+    let mut mute_notifs: BTreeSet<String> = BTreeSet::new();
+    let mut editable_transfer = false;
     let mut patch_flag_seen = false;
     let mut i = 1;
     while i < args.len() {
@@ -265,11 +294,48 @@ fn run() -> Result<(), String> {
                 patch_flag_seen = true;
             }
             "hide-info-notifs" => {
-                hide_info_notifs = true;
+                for cat in patcher::ALL_NOTIF_CATS {
+                    mute_notifs.insert((*cat).to_string());
+                }
                 patch_flag_seen = true;
             }
             "no-hide-info-notifs" => {
-                hide_info_notifs = false;
+                mute_notifs.clear();
+                patch_flag_seen = true;
+            }
+            s if s.starts_with("mute-notifs=") => {
+                mute_notifs.clear();
+                for part in s["mute-notifs=".len()..].split(',') {
+                    let c = part.trim();
+                    if patcher::ALL_NOTIF_CATS.contains(&c) {
+                        mute_notifs.insert(c.to_string());
+                    } else if !c.is_empty() {
+                        eprintln!("[WARN] Unknown notification category ignored: {c}");
+                    }
+                }
+                patch_flag_seen = true;
+            }
+            "mute-notifs" => {
+                mute_notifs.clear();
+                if let Some(val) = args.get(i + 1) {
+                    for part in val.split(',') {
+                        let c = part.trim();
+                        if patcher::ALL_NOTIF_CATS.contains(&c) {
+                            mute_notifs.insert(c.to_string());
+                        } else if !c.is_empty() {
+                            eprintln!("[WARN] Unknown notification category ignored: {c}");
+                        }
+                    }
+                    i += 1;
+                }
+                patch_flag_seen = true;
+            }
+            "editable-transfer" => {
+                editable_transfer = true;
+                patch_flag_seen = true;
+            }
+            "no-editable-transfer" => {
+                editable_transfer = false;
                 patch_flag_seen = true;
             }
             // Legacy opt-in aliases (kept for backwards compatibility)
@@ -417,10 +483,18 @@ fn run() -> Result<(), String> {
         if no_fix_swf_timers {
             disabled.push("fix-swf-timers");
         }
-        let extra = if hide_info_notifs {
-            " + [hide-info-notifs]"
+        let mut extras: Vec<String> = Vec::new();
+        if !mute_notifs.is_empty() {
+            let list: Vec<&str> = mute_notifs.iter().map(|s| s.as_str()).collect();
+            extras.push(format!("mute-notifs={}", list.join(",")));
+        }
+        if editable_transfer {
+            extras.push("editable-transfer".to_string());
+        }
+        let extra = if extras.is_empty() {
+            String::new()
         } else {
-            ""
+            format!(" + [{}]", extras.join(", "))
         };
         if disabled.is_empty() {
             if cfg!(target_os = "macos") {
@@ -483,7 +557,8 @@ fn run() -> Result<(), String> {
         vk_friends_token,
         no_lite_drones,
         no_fix_swf_timers,
-        hide_info_notifs,
+        mute_notifs: mute_notifs.iter().cloned().collect(),
+        editable_transfer,
     };
 
     let mut overrides: Vec<(String, Vec<u8>)> = Vec::new();
@@ -508,7 +583,11 @@ fn run() -> Result<(), String> {
         },
         if no_lite_drones { "" } else { " + lite-drones" },
         if no_fix_swf_timers { "" } else { " + fix-swf-timers" },
-        if hide_info_notifs { " + hide-info-notifs" } else { "" },
+        if !mute_notifs.is_empty() {
+            format!(" + mute-notifs({})", mute_notifs.len())
+        } else {
+            String::new()
+        },
         if cfg!(target_os = "macos") {
             "Chromium85 macOS-safe flags"
         } else {

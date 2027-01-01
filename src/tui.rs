@@ -1,16 +1,20 @@
 //! Zero-dependency cross-platform retro TUI front-end.
-//! Works on Windows (Console API + VT100) and macOS (termios + ANSI + SGR mouse).
+//! - Windows (7–11, 32/64-bit): universal 16-color `WriteConsoleOutputW` + `ReadConsoleInputW`
+//!   (no VT100/ANSI dependency, works identically on legacy conhost and Windows Terminal).
+//! - macOS / Unix: `termios` + ANSI (256-color / truecolor diff) + SGR mouse.
 //! Patch logic stays in CLI mode: every action re-launches this executable with
 //! matching flags and streams stdout/stderr into the live log area.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
+#[cfg(unix)]
+use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 // ============================================================================
-// Palette & Brand
+// Palette
 // ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,6 +26,7 @@ const BG_LOG: Rgb = Rgb(20, 20, 19);
 const BG_BTN_SEC: Rgb = Rgb(44, 44, 41);
 const BG_BTN_SEC_FOCUS: Rgb = Rgb(62, 60, 55);
 const BG_OPT_FOCUS: Rgb = Rgb(48, 45, 39);
+const BG_TAB_ACTIVE: Rgb = Rgb(68, 56, 38);
 
 const BORDER_SUBTLE: Rgb = Rgb(68, 68, 64);
 const BORDER_BTN_SEC: Rgb = Rgb(96, 95, 90);
@@ -37,41 +42,55 @@ const STATUS_WARN: Rgb = Rgb(216, 168, 78);
 const AMBER_FILL: Rgb = Rgb(220, 125, 22);
 const AMBER_FOCUS: Rgb = Rgb(240, 150, 44);
 const AMBER_DISABLED: Rgb = Rgb(92, 68, 40);
-const AMBER_FRAME: Rgb = Rgb(216, 212, 203);
 const AMBER_TEXT: Rgb = Rgb(22, 18, 14);
 
-// 15x14 symmetric pixel-art turtle icon (rendered with half-blocks: 15x7 cells)
-const TURTLE_SPRITE: &[&str] = &[
-    "......###......",
-    ".....#####.....",
-    ".##...###...##.",
-    "####.#####.####",
-    ".###.#.#.#.###.",
-    "..##.#####.##..",
-    "..###.#.#.###..",
-    "..#.##.#.##.#..",
-    "..###.#.#.###..",
-    "..##.#####.##..",
-    ".###.#.#.#.###.",
-    ".###.#####.###.",
-    ".##...###...##.",
-    ".......#.......",
-];
+// ============================================================================
+// Tabs & Options Catalog
+// ============================================================================
 
-// ============================================================================
-// Patch Options — positive, recommended-enabled-by-default mental model
-// ============================================================================
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Perf,
+    Client,
+    Notifs,
+    System,
+}
+
+const ALL_TABS: [Tab; 4] = [Tab::Perf, Tab::Client, Tab::Notifs, Tab::System];
+
+impl Tab {
+    fn index(self) -> usize {
+        match self {
+            Tab::Perf => 0,
+            Tab::Client => 1,
+            Tab::Notifs => 2,
+            Tab::System => 3,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Perf => "Произв.",
+            Tab::Client => "Клиент",
+            Tab::Notifs => "Уведомления",
+            Tab::System => "Система",
+        }
+    }
+}
 
 struct OptSpec {
+    tab: Tab,
     title: &'static str,
     desc: &'static str,
     default_on: bool,
-    /// CLI flag emitted when the option is turned OFF (for `default_on: true`).
-    flag_when_off: &'static str,
-    /// CLI flag emitted when the option is turned ON (for `default_on: false`).
-    flag_when_on: &'static str,
     recommended: bool,
     windows_only: bool,
+    /// CLI flag emitted when turned OFF (for `default_on: true`).
+    flag_when_off: &'static str,
+    /// CLI flag emitted when turned ON (for `default_on: false` non-notif options).
+    flag_when_on: &'static str,
+    /// Notification category id when `tab == Tab::Notifs` (bundled into `--mute-notifs=...`).
+    notif_cat: &'static str,
 }
 
 impl OptSpec {
@@ -80,105 +99,229 @@ impl OptSpec {
     }
 }
 
-const OPTS: [OptSpec; 11] = [
+const OPTS: [OptSpec; 20] = [
+    // --- Tab 1: Performance & Engine (all recommended) ---
     OptSpec {
+        tab: Tab::Perf,
         title: "Облегчить архив (Slim)",
-        desc: "Вырезает неиспользуемые dev-пакеты и старые ES5-скрипты из app.asar (~217 → ~50 МБ). Ускоряет запуск.",
+        desc: "Вырезает неиспользуемые dev-пакеты и старые ES5-скрипты из app.asar (~207 → ~38 МБ). Ускоряет запуск.",
         default_on: true,
+        recommended: true,
+        windows_only: false,
         flag_when_off: "--no-slim",
         flag_when_on: "",
-        recommended: true,
-        windows_only: false,
+        notif_cat: "",
     },
     OptSpec {
-        title: "Закрывать игру перед патчем",
-        desc: "Если Tortuga Game Club запущен, патчер сам аккуратно закроет его, чтобы app.asar не был заблокирован.",
-        default_on: true,
-        flag_when_off: "--no-close-tgc",
-        flag_when_on: "",
-        recommended: true,
-        windows_only: false,
-    },
-    OptSpec {
+        tab: Tab::Perf,
         title: "HTTP/2 для ассетов",
-        desc: "Загружает ресурсы комнат и одежды по HTTP/2 в одном соединении (с автооткатом на HTTP/1.1). Быстрее загрузка.",
+        desc: "Загружает ресурсы комнат и одежды по HTTP/2 в одном соединении (с автооткатом на HTTP/1.1).",
         default_on: true,
+        recommended: true,
+        windows_only: false,
         flag_when_off: "--no-http2",
         flag_when_on: "",
-        recommended: true,
-        windows_only: false,
+        notif_cat: "",
     },
     OptSpec {
+        tab: Tab::Perf,
         title: "Авто-приоритет Flash и GPU",
-        desc: "Повышает приоритет процессов Flash (High) и GPU (AboveNormal). Удерживает игру на быстрых ядрах процессора.",
+        desc: "Повышает приоритет процессов Flash (High) и GPU (AboveNormal). Удерживает игру на быстрых ядрах.",
         default_on: true,
-        flag_when_off: "--no-auto-priority",
-        flag_when_on: "",
         recommended: true,
         windows_only: true,
-    },
-    OptSpec {
-        title: "Скрывать лаунчер в игре",
-        desc: "Прячет окно лаунчера во время игры, убирая анимацию баннеров и лишнюю нагрузку. При выходе окно возвращается.",
-        default_on: true,
-        flag_when_off: "--no-hide-launcher",
+        flag_when_off: "--no-auto-priority",
         flag_when_on: "",
-        recommended: true,
-        windows_only: false,
+        notif_cat: "",
     },
     OptSpec {
-        title: "Без фоновых проверок (6 мин)",
-        desc: "Отключает только опрос обновлений каждые 6 минут. Проверка при запуске остаётся — обновления будут приходить.",
-        default_on: true,
-        flag_when_off: "--no-quiet-updater",
-        flag_when_on: "",
-        recommended: true,
-        windows_only: false,
-    },
-    OptSpec {
+        tab: Tab::Perf,
         title: "Масштаб интерфейса 1:1",
         desc: "Задаёт force-device-scale-factor=1. Повышает FPS при масштабе Windows 125–200%. Отключите, если на 4K мелко.",
         default_on: true,
-        flag_when_off: "--no-dpi",
-        flag_when_on: "",
         recommended: true,
         windows_only: true,
+        flag_when_off: "--no-dpi",
+        flag_when_on: "",
+        notif_cat: "",
     },
     OptSpec {
+        tab: Tab::Perf,
+        title: "Облегчить дронов (VipDrone)",
+        desc: "Упрощает VipDrone.swf (~4 → ~0.6 МБ): убирает blendMode=layer, замораживает циклы и включает cacheAsBitmap.",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-lite-drones",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Perf,
+        title: "Фикс утечек SWF и кэша",
+        desc: "Чинит утечки setTimeout и форк-бомбы в SWF, чистит сцену /swf/ и ограничивает кэш скелетов (100 → 6).",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-fix-swf-timers",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    // --- Tab 2: Client & QoL ---
+    OptSpec {
+        tab: Tab::Client,
+        title: "Закрывать игру перед патчем",
+        desc: "Если Tortuga Game Club запущен, патчер сам аккуратно закроет его, чтобы app.asar не был заблокирован.",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-close-tgc",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Client,
+        title: "Скрывать лаунчер в игре",
+        desc: "Прячет окно лаунчера во время игры, убирая анимацию баннеров и лишнюю нагрузку. При выходе окно возвращается.",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-hide-launcher",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Client,
+        title: "Без фоновых проверок (6 мин)",
+        desc: "Отключает только опрос обновлений каждые 6 минут. Проверка при запуске остаётся — обновления приходят.",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-quiet-updater",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Client,
         title: "Фикс друзей VK (отд. токен)",
         desc: "Чинит загрузку друзей и соседей из VK: один раз запросит доп. вход (friends.get), основной вход не трогает.",
         default_on: true,
+        recommended: true,
+        windows_only: false,
         flag_when_off: "--no-vk-friends-token",
         flag_when_on: "",
-        recommended: true,
-        windows_only: false,
+        notif_cat: "",
     },
     OptSpec {
-        title: "Облегчить дронов",
-        desc: "Упрощает VipDrone.swf (4 МБ → 0.6 МБ): убирает blendMode=layer, замораживает циклы анимаций и включает cacheAsBitmap.",
-        default_on: true,
-        flag_when_off: "--no-lite-drones",
-        flag_when_on: "",
-        recommended: true,
-        windows_only: false,
-    },
-    OptSpec {
-        title: "Фикс утечек SWF и кэша",
-        desc: "Чинит утечки setTimeout и форк-бомбы в SWF, вырезает лишние объекты со сцены библиотек /swf/ и ограничивает кэш скелетов (100 → 6).",
-        default_on: true,
-        flag_when_off: "--no-fix-swf-timers",
-        flag_when_on: "",
-        recommended: true,
-        windows_only: false,
-    },
-    OptSpec {
-        title: "Скрыть пустые уведомления",
-        desc: "Отключает информационные пустышки без кнопок: вход друзей, «запрос на крафт создан», подарки/покупки, питомцы, аренда и т.п. Предупреждения, модерация и кнопки не затрагиваются.",
+        tab: Tab::Client,
+        title: "Ввод цифр при передаче ресурсов",
+        desc: "Делает поле количества при передаче ресурсов редактируемым: можно вводить число с клавиатуры вместо кликов.",
         default_on: false,
-        flag_when_off: "",
-        flag_when_on: "--hide-info-notifs",
         recommended: false,
         windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "--editable-transfer",
+        notif_cat: "",
+    },
+    // --- Tab 3: Notifications (granular, all OFF by default) ---
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Вход друзей в игру",
+        desc: "Скрывает уведомления buddyOnlineTitle / buddyOnlineMessage, когда друг заходит в игру.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "login",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "«Запрос отправлен» (27 действий)",
+        desc: "Скрывает «получит твой запрос через мгновение» (обмен, поцелуй, объятия, дружба, клан, гольф, боулинг…).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "request_sent",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Ответы на приглашения",
+        desc: "Скрывает информационные уведомления о принятии/отклонении приглашения (например, чаепитие NY27).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "invite_result",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Помощь другу (запрос)",
+        desc: "Скрывает уведомление friendHelpRequestSendedMessage после отправки запроса на помощь другу.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "friend_help",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Подарки",
+        desc: "Скрывает уведомления «подарок отправлен» (makeGift*, makeOfflineGift*) и «забери подарок» (takeGift*).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "gifts",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Покупки и спецпредложения",
+        desc: "Скрывает уведомления buyCompleteMessage и specialOfferBuyMessage после покупки.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "shop",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Питомцы",
+        desc: "Скрывает уведомления о новом питомце (newPetCongratulations) и удалении питомца (removePet*).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "pets",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Аренда (каток / сноуборд)",
+        desc: "Скрывает уведомления об аренде инвентаря на катке, хоккее и сноуборде.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "rent",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Прочие пустышки",
+        desc: "Скрывает рекламу мобильного, сохранение внешности, чат-декор, перенос предметов, ДР/бутылку, крафт-запрос и трофеи FD.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "misc",
     },
 ];
 
@@ -209,8 +352,8 @@ enum Event {
 
 #[cfg(windows)]
 mod term {
-    use super::Event;
-    use std::io::{self, Write};
+    use super::{Event, Rgb};
+    use std::io;
     use std::mem::zeroed;
     use std::time::Duration;
 
@@ -225,9 +368,6 @@ mod term {
     const ENABLE_MOUSE_INPUT: u32 = 0x0010;
     const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
     const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
-
-    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
-    const DISABLE_NEWLINE_AUTO_RETURN: u32 = 0x0008;
 
     const KEY_EVENT: u16 = 0x0001;
     const MOUSE_EVENT: u16 = 0x0002;
@@ -244,18 +384,25 @@ mod term {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct Coord {
-        x: i16,
-        y: i16,
+    pub struct Coord {
+        pub x: i16,
+        pub y: i16,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct SmallRect {
-        left: i16,
-        top: i16,
-        right: i16,
-        bottom: i16,
+    pub struct SmallRect {
+        pub left: i16,
+        pub top: i16,
+        pub right: i16,
+        pub bottom: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct CharInfo {
+        pub unicode_char: u16,
+        pub attributes: u16,
     }
 
     #[repr(C)]
@@ -265,6 +412,12 @@ mod term {
         attrs: u16,
         window: SmallRect,
         max_window_size: Coord,
+    }
+
+    #[repr(C)]
+    struct ConsoleCursorInfo {
+        size: u32,
+        visible: i32,
     }
 
     #[repr(C)]
@@ -316,6 +469,16 @@ mod term {
         fn SetConsoleMode(h: isize, mode: u32) -> i32;
         fn GetConsoleScreenBufferInfo(h: isize, info: *mut ConsoleScreenBufferInfo) -> i32;
         fn ReadConsoleInputW(h: isize, buf: *mut InputRecord, len: u32, read: *mut u32) -> i32;
+        fn WriteConsoleOutputW(
+            h: isize,
+            buf: *const CharInfo,
+            buf_size: Coord,
+            buf_coord: Coord,
+            write_region: *mut SmallRect,
+        ) -> i32;
+        fn GetConsoleCursorInfo(h: isize, info: *mut ConsoleCursorInfo) -> i32;
+        fn SetConsoleCursorInfo(h: isize, info: *const ConsoleCursorInfo) -> i32;
+        fn SetConsoleTitleW(title: *const u16) -> i32;
         fn WaitForSingleObject(h: isize, ms: u32) -> u32;
         fn GetConsoleOutputCP() -> u32;
         fn SetConsoleOutputCP(cp: u32) -> i32;
@@ -324,10 +487,22 @@ mod term {
         fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
         fn SetConsoleWindowInfo(h: isize, absolute: i32, rect: *const SmallRect) -> i32;
         fn SetConsoleScreenBufferSize(h: isize, size: Coord) -> i32;
+        fn CreateConsoleScreenBuffer(
+            access: u32,
+            share: u32,
+            sec: *const u8,
+            flags: u32,
+            data: *const u8,
+        ) -> isize;
+        fn SetConsoleActiveScreenBuffer(h: isize) -> i32;
+        fn CloseHandle(h: isize) -> i32;
     }
 
+    const GENERIC_READ_WRITE: u32 = 0xC000_0000;
+    const FILE_SHARE_READ_WRITE: u32 = 0x0000_0003;
+    const CONSOLE_TEXTMODE_BUFFER: u32 = 1;
+
     /// Best-effort resize only when we own the console (double-clicked exe).
-    /// Never shrinks an existing terminal session and ignores failures (e.g. Windows Terminal).
     unsafe fn maybe_fit_console(hout: isize, target_cols: i16, target_rows: i16) {
         let mut pids = [0u32; 4];
         if GetConsoleProcessList(pids.as_mut_ptr(), 4) != 1 {
@@ -339,9 +514,9 @@ mod term {
         }
         let cur_w = info.window.right - info.window.left + 1;
         let cur_h = info.window.bottom - info.window.top + 1;
-        let w = target_cols.min(info.max_window_size.x).max(40);
-        let h = target_rows.min(info.max_window_size.y).max(16);
-        if cur_w <= w && cur_h <= h {
+        let w = target_cols.min(info.max_window_size.x).max(80);
+        let h = target_rows.min(info.max_window_size.y).max(24);
+        if cur_w == w && cur_h == h {
             return;
         }
         let new_rect = SmallRect {
@@ -351,7 +526,10 @@ mod term {
             bottom: h - 1,
         };
         let new_buf = Coord { x: w, y: h };
-        if cur_w > w || cur_h > h {
+        if cur_w < w || cur_h < h {
+            let _ = SetConsoleScreenBufferSize(hout, new_buf);
+            let _ = SetConsoleWindowInfo(hout, 1, &new_rect);
+        } else {
             let _ = SetConsoleWindowInfo(hout, 1, &new_rect);
             let _ = SetConsoleScreenBufferSize(hout, new_buf);
         }
@@ -369,38 +547,106 @@ mod term {
                 return false;
             }
             let (mut mi, mut mo) = (0u32, 0u32);
-            if GetConsoleMode(hin, &mut mi) == 0 || GetConsoleMode(hout, &mut mo) == 0 {
-                return false;
-            }
-            // Legacy Windows 7/8/8.1 conhost does not support VT100/ANSI output;
-            // fall back cleanly to CLI mode instead of printing raw escape codes.
-            if (mo & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 {
-                if SetConsoleMode(hout, mo | ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 {
-                    return false;
-                }
-                let _ = SetConsoleMode(hout, mo);
-            }
-            true
+            GetConsoleMode(hin, &mut mi) != 0 && GetConsoleMode(hout, &mut mo) != 0
         }
     }
 
-    pub fn supports_truecolor() -> bool {
-        if let Ok(ct) = std::env::var("COLORTERM") {
-            if ct.contains("truecolor") || ct.contains("24bit") {
-                return true;
+    /// Windows 16-color palette matching standard Win32 conhost attributes (0..=15).
+    const WIN16: [Rgb; 16] = [
+        Rgb(12, 12, 12),    // 0  black
+        Rgb(0, 55, 218),    // 1  dark blue
+        Rgb(19, 161, 14),   // 2  dark green
+        Rgb(58, 150, 221),  // 3  dark cyan
+        Rgb(197, 15, 31),   // 4  dark red
+        Rgb(136, 23, 152),  // 5  dark magenta
+        Rgb(193, 156, 0),   // 6  dark yellow / amber
+        Rgb(204, 204, 204), // 7  gray
+        Rgb(118, 118, 118), // 8  dark gray
+        Rgb(59, 120, 255),  // 9  bright blue
+        Rgb(22, 198, 12),   // 10 bright green
+        Rgb(97, 214, 214),  // 11 bright cyan
+        Rgb(231, 72, 86),   // 12 bright red
+        Rgb(180, 0, 158),   // 13 bright magenta
+        Rgb(249, 241, 165), // 14 bright yellow
+        Rgb(242, 242, 242), // 15 bright white
+    ];
+
+    pub fn rgb_to_win16(c: Rgb) -> u16 {
+        // Explicit crisp mapping for our UI palette so Win7–Win11 look clean and legible.
+        if c == super::BG_LOG || c == super::BG_WINDOW || c == super::BG_PANEL {
+            return 0; // black
+        }
+        if c == super::BG_BTN_SEC || c == super::BG_BTN_SEC_FOCUS || c == super::BG_OPT_FOCUS {
+            return 8; // dark gray
+        }
+        if c == super::BG_TAB_ACTIVE || c == super::AMBER_FILL || c == super::AMBER_FOCUS {
+            return 6; // amber / dark yellow
+        }
+        if c == super::AMBER_DISABLED {
+            return 8; // dark gray
+        }
+        if c == super::AMBER_TEXT {
+            return 0; // black text on amber button
+        }
+        if c == super::TEXT_PRIMARY {
+            return 15; // bright white
+        }
+        if c == super::TEXT_MUTED || c == super::BORDER_BTN_SEC {
+            return 7; // gray
+        }
+        if c == super::TEXT_DIM || c == super::BORDER_SUBTLE {
+            return 8; // dark gray
+        }
+        if c == super::STATUS_OK {
+            return 10; // bright green
+        }
+        if c == super::STATUS_ERR {
+            return 12; // bright red
+        }
+        if c == super::STATUS_WARN {
+            return 14; // bright yellow
+        }
+        let mut best = 0u16;
+        let mut best_d = u32::MAX;
+        for (i, p) in WIN16.iter().enumerate() {
+            let dr = c.0 as i32 - p.0 as i32;
+            let dg = c.1 as i32 - p.1 as i32;
+            let db = c.2 as i32 - p.2 as i32;
+            let d = (dr * dr + dg * dg + db * db) as u32;
+            if d < best_d {
+                best_d = d;
+                best = i as u16;
             }
         }
-        // Windows 10/11 ConPTY & Windows Terminal support 24-bit color when VT is enabled.
-        true
+        best
+    }
+
+    pub fn win_attr(fg: Rgb, bg: Rgb, bold: bool) -> u16 {
+        let mut f = rgb_to_win16(fg);
+        let b = rgb_to_win16(bg);
+        if bold && f < 8 && b != f {
+            // Brighten fg slightly when bold (e.g. dark yellow -> bright yellow on dark bg)
+            if f == 6 && b == 0 {
+                f = 14;
+            } else if f == 7 {
+                f = 15;
+            }
+        }
+        if f == b {
+            // Guarantee readability even if fg/bg collide on 16-color map.
+            f = if b == 0 || b == 8 { 15 } else { 0 };
+        }
+        f | (b << 4)
     }
 
     pub struct Term {
         hin: isize,
-        hout: isize,
+        orig_hout: isize,
+        alt_hout: isize,
         orig_in_mode: u32,
-        orig_out_mode: u32,
         orig_out_cp: u32,
         orig_in_cp: u32,
+        orig_cursor: ConsoleCursorInfo,
         last_left_down: bool,
         last_size: (u16, u16),
         pending_surrogate: Option<u16>,
@@ -410,43 +656,52 @@ mod term {
         pub fn enter() -> io::Result<Self> {
             unsafe {
                 let hin = GetStdHandle(STD_INPUT_HANDLE);
-                let hout = GetStdHandle(STD_OUTPUT_HANDLE);
+                let orig_hout = GetStdHandle(STD_OUTPUT_HANDLE);
                 if hin == 0
                     || hin == INVALID_HANDLE_VALUE
-                    || hout == 0
-                    || hout == INVALID_HANDLE_VALUE
+                    || orig_hout == 0
+                    || orig_hout == INVALID_HANDLE_VALUE
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::Other,
                         "No console handles available",
                     ));
                 }
-                let (mut orig_in_mode, mut orig_out_mode) = (0u32, 0u32);
-                if GetConsoleMode(hin, &mut orig_in_mode) == 0
-                    || GetConsoleMode(hout, &mut orig_out_mode) == 0
-                {
+                let mut orig_in_mode = 0u32;
+                if GetConsoleMode(hin, &mut orig_in_mode) == 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::Other,
-                        "stdout/stdin is not a console",
+                        "stdin is not a console",
                     ));
                 }
                 let orig_out_cp = GetConsoleOutputCP();
                 let orig_in_cp = GetConsoleCP();
                 let _ = SetConsoleOutputCP(65001);
                 let _ = SetConsoleCP(65001);
-                maybe_fit_console(hout, 78, 25);
 
-                let new_out = orig_out_mode
-                    | ENABLE_VIRTUAL_TERMINAL_PROCESSING
-                    | DISABLE_NEWLINE_AUTO_RETURN;
-                if SetConsoleMode(hout, new_out) == 0
-                    && SetConsoleMode(hout, orig_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0
-                {
+                let alt_hout = CreateConsoleScreenBuffer(
+                    GENERIC_READ_WRITE,
+                    FILE_SHARE_READ_WRITE,
+                    std::ptr::null(),
+                    CONSOLE_TEXTMODE_BUFFER,
+                    std::ptr::null(),
+                );
+                if alt_hout == 0 || alt_hout == INVALID_HANDLE_VALUE {
                     return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Console does not support VT100/ANSI (use --cli mode on Windows 7/8.1)",
+                        io::ErrorKind::Other,
+                        "Failed to create alternate console buffer",
                     ));
                 }
+                let _ = SetConsoleActiveScreenBuffer(alt_hout);
+                maybe_fit_console(alt_hout, 80, 24);
+
+                let mut orig_cursor = ConsoleCursorInfo { size: 25, visible: 1 };
+                let _ = GetConsoleCursorInfo(alt_hout, &mut orig_cursor);
+                let hidden = ConsoleCursorInfo {
+                    size: orig_cursor.size.max(1),
+                    visible: 0,
+                };
+                let _ = SetConsoleCursorInfo(alt_hout, &hidden);
 
                 let new_in = (orig_in_mode
                     & !(ENABLE_LINE_INPUT
@@ -458,17 +713,14 @@ mod term {
                     | ENABLE_WINDOW_INPUT;
                 let _ = SetConsoleMode(hin, new_in);
 
-                let mut out = io::stdout();
-                let _ = out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J");
-                let _ = out.flush();
-
                 let mut term = Self {
                     hin,
-                    hout,
+                    orig_hout,
+                    alt_hout,
                     orig_in_mode,
-                    orig_out_mode,
                     orig_out_cp,
                     orig_in_cp,
+                    orig_cursor,
                     last_left_down: false,
                     last_size: (80, 24),
                     pending_surrogate: None,
@@ -478,10 +730,18 @@ mod term {
             }
         }
 
+        pub fn set_title(&self, title: &str) {
+            let mut wide: Vec<u16> = title.encode_utf16().collect();
+            wide.push(0);
+            unsafe {
+                let _ = SetConsoleTitleW(wide.as_ptr());
+            }
+        }
+
         pub fn size(&self) -> (u16, u16) {
             unsafe {
                 let mut info: ConsoleScreenBufferInfo = zeroed();
-                if GetConsoleScreenBufferInfo(self.hout, &mut info) != 0 {
+                if GetConsoleScreenBufferInfo(self.alt_hout, &mut info) != 0 {
                     let cols = (info.window.right - info.window.left + 1).max(1) as u16;
                     let rows = (info.window.bottom - info.window.top + 1).max(1) as u16;
                     return (cols, rows);
@@ -490,10 +750,36 @@ mod term {
             (80, 24)
         }
 
+        pub fn write_cells(&self, cells: &[CharInfo], cols: u16, rows: u16) {
+            if cols == 0 || rows == 0 {
+                return;
+            }
+            unsafe {
+                let mut rect = SmallRect {
+                    left: 0,
+                    top: 0,
+                    right: (cols - 1) as i16,
+                    bottom: (rows - 1) as i16,
+                };
+                let size = Coord {
+                    x: cols as i16,
+                    y: rows as i16,
+                };
+                let origin = Coord { x: 0, y: 0 };
+                let _ = WriteConsoleOutputW(
+                    self.alt_hout,
+                    cells.as_ptr(),
+                    size,
+                    origin,
+                    &mut rect,
+                );
+            }
+        }
+
         fn window_origin(&self) -> (i16, i16) {
             unsafe {
                 let mut info: ConsoleScreenBufferInfo = zeroed();
-                if GetConsoleScreenBufferInfo(self.hout, &mut info) != 0 {
+                if GetConsoleScreenBufferInfo(self.alt_hout, &mut info) != 0 {
                     return (info.window.left, info.window.top);
                 }
             }
@@ -609,12 +895,11 @@ mod term {
 
     impl Drop for Term {
         fn drop(&mut self) {
-            let mut out = io::stdout();
-            let _ = out.write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l");
-            let _ = out.flush();
             unsafe {
+                let _ = SetConsoleCursorInfo(self.alt_hout, &self.orig_cursor);
+                let _ = SetConsoleActiveScreenBuffer(self.orig_hout);
+                let _ = CloseHandle(self.alt_hout);
                 let _ = SetConsoleMode(self.hin, self.orig_in_mode);
-                let _ = SetConsoleMode(self.hout, self.orig_out_mode);
                 if self.orig_out_cp != 0 {
                     let _ = SetConsoleOutputCP(self.orig_out_cp);
                 }
@@ -636,10 +921,8 @@ mod term {
     const STDOUT_FD: i32 = 1;
     const TCSANOW: i32 = 0;
     const POLLIN: i16 = 1;
-
     const TIOCGWINSZ: usize = 0x4008_7468;
 
-    /// Opaque 8-byte-aligned buffer large enough for `struct termios` on Linux/macOS/BSD.
     #[repr(C, align(8))]
     #[derive(Clone, Copy)]
     struct Termios([u8; 128]);
@@ -717,12 +1000,17 @@ mod term {
                     return Err(io::Error::last_os_error());
                 }
                 let mut out = io::stdout();
-                // Alt screen, hide cursor, enable SGR mouse reporting (clicks + wheel).
                 let _ = out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J");
                 let _ = out.flush();
                 let s = Self::query_size();
                 Ok(Self { orig, last_size: s })
             }
+        }
+
+        pub fn set_title(&self, title: &str) {
+            let mut out = io::stdout();
+            let _ = write!(out, "\x1b]0;{title}\x07");
+            let _ = out.flush();
         }
 
         fn query_size() -> (u16, u16) {
@@ -778,7 +1066,7 @@ mod term {
                 return None;
             };
             match b {
-                3 => Some(Event::Quit), // Ctrl+C
+                3 => Some(Event::Quit),
                 b'\r' | b'\n' => Some(Event::Enter),
                 b'\t' => Some(Event::Tab),
                 b' ' => Some(Event::Space),
@@ -829,34 +1117,39 @@ mod term {
 
     fn parse_csi(seq: &[u8]) -> Option<Event> {
         let last = *seq.last()?;
-        // SGR mouse: `<btn;col;rowM` (press) or `m` (release)
-        if seq.first() == Some(&b'<') {
+        if seq.starts_with(b"<") {
+            let body = std::str::from_utf8(&seq[1..seq.len() - 1]).ok()?;
+            let mut parts = body.split(';');
+            let btn: u32 = parts.next()?.parse().ok()?;
+            let x: u16 = parts.next()?.parse().ok()?;
+            let y: u16 = parts.next()?.parse().ok()?;
             if last != b'M' {
                 return None;
             }
-            let body = std::str::from_utf8(&seq[1..seq.len() - 1]).ok()?;
-            let mut parts = body.split(';');
-            let btn: u16 = parts.next()?.parse().ok()?;
-            let col: u16 = parts.next()?.parse().ok()?;
-            let row: u16 = parts.next()?.parse().ok()?;
             return match btn {
                 0 => Some(Event::Click {
-                    col: col.saturating_sub(1),
-                    row: row.saturating_sub(1),
+                    col: x.saturating_sub(1),
+                    row: y.saturating_sub(1),
                 }),
                 64 => Some(Event::WheelUp),
                 65 => Some(Event::WheelDown),
                 _ => None,
             };
         }
-        match seq {
-            [b'A'] => Some(Event::Up),
-            [b'B'] => Some(Event::Down),
-            [b'C'] => Some(Event::Right),
-            [b'D'] => Some(Event::Left),
-            [b'Z'] => Some(Event::BackTab),
-            [b'5', b'~'] => Some(Event::PageUp),
-            [b'6', b'~'] => Some(Event::PageDown),
+        match last {
+            b'A' => Some(Event::Up),
+            b'B' => Some(Event::Down),
+            b'C' => Some(Event::Right),
+            b'D' => Some(Event::Left),
+            b'Z' => Some(Event::BackTab),
+            b'~' => {
+                let s = std::str::from_utf8(&seq[..seq.len() - 1]).ok()?;
+                match s {
+                    "5" => Some(Event::PageUp),
+                    "6" => Some(Event::PageDown),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -878,7 +1171,7 @@ pub fn available() -> bool {
 }
 
 // ============================================================================
-// Cell-Buffered Diffing ANSI Renderer & Color Helpers
+// Cell-buffered Canvas (shared across Windows WriteConsoleOutputW & Unix ANSI)
 // ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -889,100 +1182,130 @@ struct Cell {
     bold: bool,
 }
 
-struct Canvas {
-    buf: String,
-    cells: Vec<Cell>,
-    prev_cells: Vec<Cell>,
-    truecolor: bool,
-    cols: u16,
-    rows: u16,
-}
-
-impl Canvas {
-    fn new(cols: u16, rows: u16, truecolor: bool) -> Self {
-        let len = (cols as usize) * (rows as usize);
-        let blank = Cell {
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
             ch: ' ',
             fg: TEXT_PRIMARY,
             bg: BG_WINDOW,
             bold: false,
-        };
+        }
+    }
+}
+
+#[cfg(unix)]
+fn rgb_to_256(c: Rgb) -> u8 {
+    let r = c.0 as i32;
+    let g = c.1 as i32;
+    let b = c.2 as i32;
+    let spread = r.max(g).max(b) - r.min(g).min(b);
+    if spread <= 12 {
+        let gray = (r + g + b) / 3;
+        if gray < 6 {
+            return 16;
+        }
+        if gray > 243 {
+            return 231;
+        }
+        let step = ((gray - 8 + 5) / 10).clamp(0, 23);
+        return (232 + step) as u8;
+    }
+    let to_cube = |v: i32| -> u8 {
+        const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
+        let mut best = 0u8;
+        let mut best_d = i32::MAX;
+        for (i, lv) in LEVELS.iter().enumerate() {
+            let d = (v - lv).abs();
+            if d < best_d {
+                best_d = d;
+                best = i as u8;
+            }
+        }
+        best
+    };
+    16 + 36 * to_cube(r) + 6 * to_cube(g) + to_cube(b)
+}
+
+struct Canvas {
+    cols: u16,
+    rows: u16,
+    cells: Vec<Cell>,
+    #[cfg(unix)]
+    prev: Vec<Cell>,
+    #[cfg(unix)]
+    truecolor: bool,
+}
+
+impl Canvas {
+    fn new(cols: u16, rows: u16, #[allow(unused_variables)] truecolor: bool) -> Self {
+        let n = cols as usize * rows as usize;
         Self {
-            buf: String::with_capacity(len * 4),
-            cells: vec![blank; len],
-            prev_cells: Vec::new(),
-            truecolor,
             cols,
             rows,
+            cells: vec![Cell::default(); n],
+            #[cfg(unix)]
+            prev: vec![
+                Cell {
+                    ch: '\0',
+                    fg: Rgb(0, 0, 0),
+                    bg: Rgb(0, 0, 0),
+                    bold: false,
+                };
+                n
+            ],
+            #[cfg(unix)]
+            truecolor,
         }
     }
 
-    fn begin(&mut self, bg: Rgb) {
-        let blank = Cell {
+    fn clear(&mut self, bg: Rgb) {
+        self.cells.fill(Cell {
             ch: ' ',
             fg: TEXT_PRIMARY,
             bg,
             bold: false,
-        };
-        self.cells.fill(blank);
+        });
     }
 
-    fn goto(&mut self, col: u16, row: u16) {
-        use std::fmt::Write;
-        let _ = write!(self.buf, "\x1b[{};{}H", row + 1, col + 1);
-    }
-
-    fn set_fg(&mut self, c: Rgb) {
-        use std::fmt::Write;
-        if self.truecolor {
-            let _ = write!(self.buf, "\x1b[38;2;{};{};{}m", c.0, c.1, c.2);
-        } else {
-            let _ = write!(self.buf, "\x1b[38;5;{}m", rgb_to_256(c));
+    fn set(&mut self, x: u16, y: u16, ch: char, fg: Rgb, bg: Rgb, bold: bool) {
+        if x < self.cols && y < self.rows {
+            let i = y as usize * self.cols as usize + x as usize;
+            self.cells[i] = Cell { ch, fg, bg, bold };
         }
     }
 
-    fn set_bg(&mut self, c: Rgb) {
-        use std::fmt::Write;
-        if self.truecolor {
-            let _ = write!(self.buf, "\x1b[48;2;{};{};{}m", c.0, c.1, c.2);
-        } else {
-            let _ = write!(self.buf, "\x1b[48;5;{}m", rgb_to_256(c));
-        }
-    }
-
-    fn bold(&mut self, on: bool) {
-        self.buf.push_str(if on { "\x1b[1m" } else { "\x1b[22m" });
-    }
-
-    fn put(&mut self, col: u16, row: u16, fg: Rgb, bg: Rgb, is_bold: bool, text: &str) {
-        if row >= self.rows || col >= self.cols {
-            return;
-        }
-        let max_chars = (self.cols - col) as usize;
-        let base = (row as usize) * (self.cols as usize) + (col as usize);
-        for (i, ch) in text.chars().enumerate() {
-            if i >= max_chars {
+    fn put(&mut self, x: u16, y: u16, fg: Rgb, bg: Rgb, bold: bool, text: &str) {
+        let mut cx = x;
+        for ch in text.chars() {
+            if cx >= self.cols {
                 break;
             }
-            self.cells[base + i] = Cell {
-                ch,
-                fg,
-                bg,
-                bold: is_bold,
-            };
+            self.set(cx, y, ch, fg, bg, bold);
+            cx += 1;
         }
     }
 
-    fn fill(&mut self, col: u16, row: u16, w: u16, bg: Rgb) {
-        if row >= self.rows || col >= self.cols || w == 0 {
-            return;
+    fn put_center(&mut self, x: u16, y: u16, w: u16, fg: Rgb, bg: Rgb, bold: bool, text: &str) {
+        let len = text.chars().count() as u16;
+        let sx = if len < w { x + (w - len) / 2 } else { x };
+        self.put(sx, y, fg, bg, bold, &truncate_chars(text, w as usize));
+    }
+
+    fn fill(&mut self, x: u16, y: u16, w: u16, bg: Rgb) {
+        for dx in 0..w {
+            self.set(x + dx, y, ' ', TEXT_PRIMARY, bg, false);
         }
-        let w = w.min(self.cols - col) as usize;
-        let base = (row as usize) * (self.cols as usize) + (col as usize);
-        for cell in &mut self.cells[base..base + w] {
-            cell.ch = ' ';
-            cell.bg = bg;
-            cell.bold = false;
+    }
+
+    fn fill_rect(&mut self, x: u16, y: u16, w: u16, h: u16, bg: Rgb) {
+        for dy in 0..h {
+            self.fill(x, y + dy, w, bg);
+        }
+    }
+
+    fn hline(&mut self, x: u16, y: u16, w: u16, fg: Rgb, bg: Rgb) {
+        for dx in 0..w {
+            self.set(x + dx, y, '─', fg, bg, false);
         }
     }
 
@@ -990,231 +1313,159 @@ impl Canvas {
         if w < 2 || h < 2 {
             return;
         }
-        let mut top = String::with_capacity(w as usize * 3);
-        top.push('┌');
-        for _ in 0..w - 2 {
-            top.push('─');
+        self.set(x, y, '┌', fg, bg, false);
+        self.set(x + w - 1, y, '┐', fg, bg, false);
+        self.set(x, y + h - 1, '└', fg, bg, false);
+        self.set(x + w - 1, y + h - 1, '┘', fg, bg, false);
+        for dx in 1..w - 1 {
+            self.set(x + dx, y, '─', fg, bg, false);
+            self.set(x + dx, y + h - 1, '─', fg, bg, false);
         }
-        top.push('┐');
-        self.put(x, y, fg, bg, false, &top);
-
-        let mut bot = String::with_capacity(w as usize * 3);
-        bot.push('└');
-        for _ in 0..w - 2 {
-            bot.push('─');
-        }
-        bot.push('┘');
-        self.put(x, y + h - 1, fg, bg, false, &bot);
-
-        for r in (y + 1)..(y + h - 1) {
-            self.put(x, r, fg, bg, false, "│");
-            self.fill(x + 1, r, w - 2, bg);
-            self.put(x + w - 1, r, fg, bg, false, "│");
+        for dy in 1..h - 1 {
+            self.set(x, y + dy, '│', fg, bg, false);
+            self.set(x + w - 1, y + dy, '│', fg, bg, false);
+            for dx in 1..w - 1 {
+                self.set(x + dx, y + dy, ' ', TEXT_PRIMARY, bg, false);
+            }
         }
     }
 
-    fn hline(&mut self, x: u16, y: u16, w: u16, fg: Rgb, bg: Rgb) {
-        let s: String = std::iter::repeat('─').take(w as usize).collect();
-        self.put(x, y, fg, bg, false, &s);
+    #[cfg(windows)]
+    fn flush(&mut self, t: &term::Term) -> io::Result<()> {
+        let mut buf = Vec::with_capacity(self.cells.len());
+        for c in &self.cells {
+            let mut u = [0u16; 2];
+            let encoded = c.ch.encode_utf16(&mut u);
+            let ch = if encoded.len() == 1 { encoded[0] } else { b'?' as u16 };
+            buf.push(term::CharInfo {
+                unicode_char: ch,
+                attributes: term::win_attr(c.fg, c.bg, c.bold),
+            });
+        }
+        t.write_cells(&buf, self.cols, self.rows);
+        Ok(())
     }
 
-    /// Builds a minimal ANSI diff wrapped in DEC synchronized output (`?2026h`/`?2026l`).
-    /// Returns true if anything changed since the previous frame.
-    fn build_diff(&mut self) -> bool {
-        let full = self.prev_cells.len() != self.cells.len();
-        if !full && self.prev_cells == self.cells {
-            return false;
-        }
-        self.buf.clear();
-        // Synchronized update prevents mid-frame tearing in Windows Terminal / modern terminals.
-        self.buf.push_str("\x1b[?2026h");
+    #[cfg(unix)]
+    fn flush(&mut self, _t: &term::Term) -> io::Result<()> {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(self.cols as usize * 8);
+        let mut last_fg: Option<Rgb> = None;
+        let mut last_bg: Option<Rgb> = None;
+        let mut last_bold: Option<bool> = None;
+        let mut cursor_next: Option<(u16, u16)> = None;
 
-        let cols = self.cols as usize;
-        let mut cur_fg: Option<Rgb> = None;
-        let mut cur_bg: Option<Rgb> = None;
-        let mut cur_bold: Option<bool> = None;
-        let mut cur_pos: Option<(u16, u16)> = None;
-
-        for r in 0..self.rows {
-            let row_start = (r as usize) * cols;
-            for c in 0..self.cols {
-                let idx = row_start + (c as usize);
-                let cell = self.cells[idx];
-                if !full && self.prev_cells[idx] == cell {
+        for y in 0..self.rows {
+            for x in 0..self.cols {
+                let i = y as usize * self.cols as usize + x as usize;
+                let c = self.cells[i];
+                if c == self.prev[i] {
                     continue;
                 }
-                if cur_pos != Some((c, r)) {
-                    self.goto(c, r);
+                self.prev[i] = c;
+                if cursor_next != Some((x, y)) {
+                    let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
                 }
-                if cur_fg != Some(cell.fg) {
-                    self.set_fg(cell.fg);
-                    cur_fg = Some(cell.fg);
+                if last_bold != Some(c.bold) {
+                    if c.bold {
+                        out.push_str("\x1b[1m");
+                    } else {
+                        out.push_str("\x1b[22m");
+                    }
+                    last_bold = Some(c.bold);
                 }
-                if cur_bg != Some(cell.bg) {
-                    self.set_bg(cell.bg);
-                    cur_bg = Some(cell.bg);
+                if last_fg != Some(c.fg) {
+                    if self.truecolor {
+                        let _ = write!(out, "\x1b[38;2;{};{};{}m", c.fg.0, c.fg.1, c.fg.2);
+                    } else {
+                        let _ = write!(out, "\x1b[38;5;{}m", rgb_to_256(c.fg));
+                    }
+                    last_fg = Some(c.fg);
                 }
-                if cur_bold != Some(cell.bold) {
-                    self.bold(cell.bold);
-                    cur_bold = Some(cell.bold);
+                if last_bg != Some(c.bg) {
+                    if self.truecolor {
+                        let _ = write!(out, "\x1b[48;2;{};{};{}m", c.bg.0, c.bg.1, c.bg.2);
+                    } else {
+                        let _ = write!(out, "\x1b[48;5;{}m", rgb_to_256(c.bg));
+                    }
+                    last_bg = Some(c.bg);
                 }
-                self.buf.push(cell.ch);
-                cur_pos = Some((c + 1, r));
+                out.push(c.ch);
+                cursor_next = Some((x + 1, y));
             }
         }
-
-        self.buf.push_str("\x1b[?2026l");
-        self.prev_cells.clone_from(&self.cells);
-        true
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if !self.build_diff() {
-            return Ok(());
+        if !out.is_empty() {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(out.as_bytes())?;
+            stdout.flush()?;
         }
-        let mut out = io::stdout().lock();
-        out.write_all(self.buf.as_bytes())?;
-        out.flush()
+        Ok(())
     }
 }
 
-fn rgb_to_256(c: Rgb) -> u8 {
-    // Check near-grayscale first for clean dark retro backgrounds.
-    let (r, g, b) = (c.0 as i32, c.1 as i32, c.2 as i32);
-    if (r - g).abs() <= 10 && (g - b).abs() <= 10 {
-        if r < 8 {
-            return 16;
-        }
-        if r > 248 {
-            return 231;
-        }
-        return (232 + ((r - 8) * 24 / 247).clamp(0, 23)) as u8;
-    }
-    let to_cube = |v: i32| -> u8 {
-        if v < 48 {
-            0
-        } else if v < 115 {
-            1
-        } else {
-            ((v - 35) / 40).min(5) as u8
-        }
-    };
-    16 + 36 * to_cube(r) + 6 * to_cube(g) + to_cube(b)
-}
+// ============================================================================
+// Text Helpers
+// ============================================================================
 
-fn center_text(text: &str, width: usize) -> String {
-    let len = text.chars().count();
-    if len >= width {
-        return text.chars().take(width).collect();
+fn truncate_chars(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
     }
-    let pad = (width - len) / 2;
-    let rpad = width - len - pad;
-    let mut s = String::with_capacity(text.len() + pad + rpad);
-    for _ in 0..pad {
-        s.push(' ');
+    let count = s.chars().count();
+    if count <= max {
+        return s.to_string();
     }
-    s.push_str(text);
-    for _ in 0..rpad {
-        s.push(' ');
-    }
-    s
-}
-
-fn truncate_chars(text: &str, max_w: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_w {
-        return text.to_string();
-    }
-    if max_w <= 1 {
+    if max == 1 {
         return "…".to_string();
     }
-    let mut s: String = text.chars().take(max_w - 1).collect();
-    s.push('…');
-    s
-}
-
-fn wrap_lines(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return vec![];
-    }
-    let mut out = Vec::new();
-    for para in text.split('\n') {
-        let mut cur = String::new();
-        let mut cur_len = 0usize;
-        for word in para.split_whitespace() {
-            let wl = word.chars().count();
-            if cur_len == 0 {
-                if wl <= width {
-                    cur.push_str(word);
-                    cur_len = wl;
-                } else {
-                    let chars: Vec<char> = word.chars().collect();
-                    for chunk in chars.chunks(width) {
-                        out.push(chunk.iter().collect());
-                    }
-                }
-            } else if cur_len + 1 + wl <= width {
-                cur.push(' ');
-                cur.push_str(word);
-                cur_len += 1 + wl;
-            } else {
-                out.push(cur);
-                cur = String::new();
-                cur_len = 0;
-                if wl <= width {
-                    cur.push_str(word);
-                    cur_len = wl;
-                } else {
-                    let chars: Vec<char> = word.chars().collect();
-                    for chunk in chars.chunks(width) {
-                        out.push(chunk.iter().collect());
-                    }
-                }
-            }
-        }
-        out.push(cur);
-    }
-    if out.is_empty() {
-        out.push(String::new());
-    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
     out
 }
 
-fn turtle_half_block_rows() -> Vec<String> {
-    let mut rows = Vec::with_capacity(TURTLE_SPRITE.len() / 2);
-    for pair in TURTLE_SPRITE.chunks(2) {
-        let top = pair[0].as_bytes();
-        let bot = pair.get(1).map(|s| s.as_bytes()).unwrap_or(&[]);
-        let mut line = String::with_capacity(top.len() * 3);
-        for x in 0..top.len() {
-            let t = top.get(x) == Some(&b'#');
-            let b = bot.get(x) == Some(&b'#');
-            line.push(match (t, b) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            });
+fn wrap_chars(s: &str, max_w: usize, max_lines: usize) -> Vec<String> {
+    if max_w == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    for word in s.split_whitespace() {
+        let wl = word.chars().count();
+        if cur_len == 0 {
+            if wl <= max_w {
+                cur.push_str(word);
+                cur_len = wl;
+            } else {
+                cur = truncate_chars(word, max_w);
+                cur_len = cur.chars().count();
+            }
+        } else if cur_len + 1 + wl <= max_w {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_len += 1 + wl;
+        } else {
+            lines.push(cur);
+            if lines.len() >= max_lines {
+                return lines;
+            }
+            cur = if wl <= max_w {
+                word.to_string()
+            } else {
+                truncate_chars(word, max_w)
+            };
+            cur_len = cur.chars().count();
         }
-        rows.push(line);
     }
-    rows
+    if !cur.is_empty() && lines.len() < max_lines {
+        lines.push(cur);
+    }
+    lines
 }
 
 // ============================================================================
-// Application State & Logic
+// Application State & Navigation
 // ============================================================================
-
-fn task_lower(name: &str) -> &str {
-    match name {
-        "Патч" => "патч",
-        "Откат" => "откат",
-        "Очистка кэша" => "очистка кэша",
-        "Ярлык" => "ярлык",
-        "Обновление" => "обновление",
-        _ => name,
-    }
-}
 
 enum Msg {
     Line(String),
@@ -1237,11 +1488,13 @@ enum Focus {
     Restore,
     ClearCache,
     Shortcut,
-    ToggleAdv,
     UpdateBtn,
+    TabBtn(Tab),
     Opt(usize),
     AsarInput,
     StatusBtn,
+    ResetBtn,
+    LogArea,
 }
 
 #[derive(Clone, Copy)]
@@ -1261,27 +1514,46 @@ impl Hit {
 
 struct App {
     enabled: [bool; OPTS.len()],
+    tab: Tab,
+    scroll: [usize; 4],
+    log_scroll: usize,
     asar: String,
     editing_asar: bool,
-    expanded: bool,
     focus: Focus,
-    log: Vec<String>,
-    log_scroll: usize,
-    follow_log: bool,
-    log_box_rect: (u16, u16, u16, u16),
     running: bool,
     silent: bool,
     active_task: String,
-    feedback: Option<(String, Rgb)>,
+    logs: Vec<String>,
     tgc_version: Option<String>,
     patch_state: PatchState,
+    feedback: Option<(String, Rgb)>,
     update_available: Option<String>,
     updated_to: Option<String>,
-    status_buf: String,
-    refresh_status: bool,
     hits: Vec<Hit>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+}
+
+fn tab_opt_indices(tab: Tab) -> Vec<usize> {
+    OPTS.iter()
+        .enumerate()
+        .filter(|(_, o)| o.tab == tab)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn tab_counts(enabled: &[bool; OPTS.len()], tab: Tab) -> (usize, usize) {
+    let mut on = 0usize;
+    let mut total = 0usize;
+    for (i, o) in OPTS.iter().enumerate() {
+        if o.tab == tab && o.is_supported() {
+            total += 1;
+            if enabled[i] {
+                on += 1;
+            }
+        }
+    }
+    (on, total)
 }
 
 impl App {
@@ -1291,30 +1563,50 @@ impl App {
             enabled[i] = opt.default_on && opt.is_supported();
         }
         let (tx, rx) = channel();
-        Self {
+        let mut app = Self {
             enabled,
+            tab: Tab::Perf,
+            scroll: [0; 4],
+            log_scroll: 0,
             asar: String::new(),
             editing_asar: false,
-            expanded: false,
             focus: Focus::Patch,
-            log: vec!["Готово. Нажмите «ПРОПАТЧИТЬ» для применения оптимизаций.".to_string()],
-            log_scroll: 0,
-            follow_log: true,
-            log_box_rect: (0, 0, 0, 0),
             running: false,
             silent: false,
             active_task: String::new(),
-            feedback: None,
+            logs: Vec::new(),
             tgc_version: None,
             patch_state: PatchState::Checking,
+            feedback: None,
             update_available: None,
             updated_to: None,
-            status_buf: String::new(),
-            refresh_status: true,
-            hits: Vec::with_capacity(24),
+            hits: Vec::new(),
             tx,
             rx,
+        };
+        app.start_status_check(true);
+        app
+    }
+
+    fn reset_defaults(&mut self) {
+        for (i, opt) in OPTS.iter().enumerate() {
+            self.enabled[i] = opt.default_on && opt.is_supported();
         }
+        self.feedback = Some(("настройки сброшены к рекомендуемым".to_string(), STATUS_OK));
+    }
+
+    fn set_all_notifs(&mut self, value: bool) {
+        for (i, opt) in OPTS.iter().enumerate() {
+            if opt.tab == Tab::Notifs && opt.is_supported() {
+                self.enabled[i] = value;
+            }
+        }
+        let msg = if value {
+            "отмечены все категории уведомлений"
+        } else {
+            "сняты все категории уведомлений"
+        };
+        self.feedback = Some((msg.to_string(), TEXT_MUTED));
     }
 
     fn recommended_counts(&self) -> (usize, usize) {
@@ -1330,10 +1622,25 @@ impl App {
         (on, total)
     }
 
+    fn optional_on_count(&self) -> usize {
+        OPTS.iter()
+            .enumerate()
+            .filter(|(i, o)| !o.recommended && o.is_supported() && self.enabled[*i])
+            .count()
+    }
+
+    fn selected_notif_cats(&self) -> Vec<&'static str> {
+        OPTS.iter()
+            .enumerate()
+            .filter(|(i, o)| !o.notif_cat.is_empty() && o.is_supported() && self.enabled[*i])
+            .map(|(_, o)| o.notif_cat)
+            .collect()
+    }
+
     fn patch_args(&self) -> Vec<String> {
         let mut args = vec!["--cli".to_string()];
         for (i, spec) in OPTS.iter().enumerate() {
-            if !spec.is_supported() {
+            if !spec.is_supported() || !spec.notif_cat.is_empty() {
                 continue;
             }
             if !self.enabled[i] && !spec.flag_when_off.is_empty() {
@@ -1342,7 +1649,86 @@ impl App {
                 args.push(spec.flag_when_on.to_string());
             }
         }
+        let cats = self.selected_notif_cats();
+        if !cats.is_empty() {
+            args.push(format!("--mute-notifs={}", cats.join(",")));
+        }
+        let asar = self.asar.trim();
+        if !asar.is_empty() {
+            args.push("--asar".to_string());
+            args.push(asar.to_string());
+        }
         args
+    }
+
+    fn start_status_check(&mut self, silent: bool) {
+        let mut args = vec!["--status".to_string()];
+        let asar = self.asar.trim();
+        if !asar.is_empty() {
+            args.push("--asar".to_string());
+            args.push(asar.to_string());
+        }
+        self.spawn_task("Статус", args, silent);
+    }
+
+    fn spawn_task(&mut self, label: &str, args: Vec<String>, silent: bool) {
+        if self.running {
+            return;
+        }
+        self.running = true;
+        self.silent = silent;
+        self.active_task = label.to_string();
+        if !silent {
+            self.logs.clear();
+            self.log_scroll = 0;
+            self.feedback = None;
+            self.logs.push(format!(">>> tgc-patch {}", args.join(" ")));
+        }
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let exe = match std::env::current_exe() {
+                Ok(e) => e,
+                Err(err) => {
+                    let _ = tx.send(Msg::Line(format!("[ERR] {err}")));
+                    let _ = tx.send(Msg::Done(false));
+                    return;
+                }
+            };
+            let mut cmd = Command::new(exe);
+            cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = tx.send(Msg::Line(format!("[ERR] {err}")));
+                    let _ = tx.send(Msg::Done(false));
+                    return;
+                }
+            };
+            let tx_out = tx.clone();
+            let h_out = child.stdout.take().map(|out| {
+                thread::spawn(move || {
+                    for line in lossy_lines(out) {
+                        let _ = tx_out.send(Msg::Line(line));
+                    }
+                })
+            });
+            let tx_err = tx.clone();
+            let h_err = child.stderr.take().map(|err| {
+                thread::spawn(move || {
+                    for line in lossy_lines(err) {
+                        let _ = tx_err.send(Msg::Line(line));
+                    }
+                })
+            });
+            let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+            if let Some(h) = h_out {
+                let _ = h.join();
+            }
+            if let Some(h) = h_err {
+                let _ = h.join();
+            }
+            let _ = tx.send(Msg::Done(ok));
+        });
     }
 
     fn parse_status(&mut self, raw: &str, ok: bool) {
@@ -1354,17 +1740,16 @@ impl App {
         let mut found_ver = None;
         let mut found_state = PatchState::Unknown;
         for line in raw.lines() {
-            let l = line.trim();
-            if let Some(v) = l.strip_prefix("TGC version:") {
-                let v = v.trim();
+            if let Some(rest) = line.strip_prefix("TGC version:") {
+                let v = rest.trim();
                 if !v.is_empty() && v != "unknown" {
                     found_ver = Some(v.to_string());
                 }
-            } else if let Some(s) = l.strip_prefix("Patch state:") {
-                let s = s.trim();
-                found_state = if s.starts_with("PATCHED") {
+            } else if let Some(rest) = line.strip_prefix("Patch state:") {
+                let s = rest.trim().to_ascii_uppercase();
+                found_state = if s.contains("PATCHED") && !s.contains("UNPATCHED") {
                     PatchState::Patched
-                } else if s.contains("UNPATCHED") || s.contains("ORIGINAL") {
+                } else if s.contains("ORIGINAL") || s.contains("UNPATCHED") {
                     PatchState::Unpatched
                 } else {
                     PatchState::Unknown
@@ -1375,1110 +1760,749 @@ impl App {
         self.patch_state = found_state;
     }
 
-    fn push_log(&mut self, line: String) {
-        self.log.push(line);
-        if self.log.len() > 500 {
-            let drop_n = self.log.len() - 500;
-            self.log.drain(0..drop_n);
-        }
-        if self.follow_log {
-            self.log_scroll = usize::MAX;
-        }
-    }
-
-    fn run_task(&mut self, title: &str, mut args: Vec<String>) {
-        if self.running {
-            return;
-        }
-        if !self.asar.trim().is_empty() {
-            args.push("--asar".to_string());
-            args.push(self.asar.trim().to_string());
-        }
-        self.running = true;
-        self.silent = title == "__status__";
-        if !self.silent {
-            self.active_task = title.to_string();
-            self.feedback = None;
-            self.follow_log = true;
-            self.push_log(format!(">>> {title}"));
-        } else {
-            self.status_buf.clear();
-            self.patch_state = PatchState::Checking;
-        }
-
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let exe = match std::env::current_exe() {
-                Ok(e) => e,
-                Err(e) => {
-                    let _ = tx.send(Msg::Line(format!("[ERR] {e}")));
-                    let _ = tx.send(Msg::Done(false));
-                    return;
-                }
-            };
-            let mut cmd = Command::new(exe);
-            cmd.args(&args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .stdin(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(Msg::Line(format!("[ERR] {e}")));
-                    let _ = tx.send(Msg::Done(false));
-                    return;
-                }
-            };
-            let mut readers = Vec::new();
-            if let Some(out) = child.stdout.take() {
-                let tx = tx.clone();
-                readers.push(thread::spawn(move || {
-                    for line in lossy_lines(out) {
-                        let _ = tx.send(Msg::Line(line));
-                    }
-                }));
-            }
-            if let Some(err) = child.stderr.take() {
-                let tx = tx.clone();
-                readers.push(thread::spawn(move || {
-                    for line in lossy_lines(err) {
-                        let _ = tx.send(Msg::Line(line));
-                    }
-                }));
-            }
-            for r in readers {
-                let _ = r.join();
-            }
-            let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-            let _ = tx.send(Msg::Done(ok));
-        });
-    }
-
     fn drain_messages(&mut self) -> bool {
-        let mut dirty = false;
-        while let Ok(m) = self.rx.try_recv() {
-            dirty = true;
-            match m {
-                Msg::Line(l) => {
-                    if self.silent {
-                        self.status_buf.push_str(&l);
-                        self.status_buf.push('\n');
-                    } else {
-                        self.push_log(l);
-                    }
-                }
+        let mut changed = false;
+        while let Ok(msg) = self.rx.try_recv() {
+            changed = true;
+            match msg {
                 Msg::UpdateAvailable(ver) => {
                     self.update_available = Some(ver);
                 }
-                Msg::Done(ok) => {
-                    self.running = false;
-                    if self.silent {
-                        let raw = std::mem::take(&mut self.status_buf);
-                        self.parse_status(&raw, ok);
-                        self.silent = false;
+                Msg::Line(line) => {
+                    if self.active_task == "Статус" && self.silent {
+                        self.logs.push(line);
                     } else {
-                        let was_update = self.active_task == "Обновление";
-                        if ok {
-                            self.push_log("<<< Готово".to_string());
-                            if was_update {
-                                if let Some(v) = self.update_available.clone() {
-                                    self.updated_to = Some(v.clone());
-                                    self.feedback = Some((
-                                        format!("обновлено до v{v} — перезапустите"),
-                                        STATUS_OK,
-                                    ));
-                                } else {
-                                    self.feedback =
-                                        Some(("обновление завершено".to_string(), STATUS_OK));
-                                }
-                            } else {
-                                self.feedback = Some((
-                                    format!("{}: готово", task_lower(&self.active_task)),
-                                    STATUS_OK,
-                                ));
-                            }
-                        } else {
-                            self.push_log("<<< Завершено с ошибкой".to_string());
+                        self.logs.push(line);
+                    }
+                }
+                Msg::Done(ok) => {
+                    let task = self.active_task.clone();
+                    let was_silent = self.silent;
+                    self.running = false;
+                    self.silent = false;
+                    if task == "Статус" {
+                        let joined = self.logs.join("\n");
+                        self.parse_status(&joined, ok);
+                        if !was_silent {
                             self.feedback = Some((
-                                format!(
-                                    "{}: ошибка (см. журнал ниже)",
-                                    task_lower(&self.active_task)
-                                ),
-                                STATUS_ERR,
+                                if ok {
+                                    "статус обновлён".to_string()
+                                } else {
+                                    "не удалось проверить статус".to_string()
+                                },
+                                if ok { STATUS_OK } else { STATUS_ERR },
                             ));
+                        } else {
+                            self.logs.clear();
                         }
-                        self.active_task.clear();
-                        if !was_update {
-                            self.refresh_status = true;
+                    } else {
+                        if ok && task == "Обновление" {
+                            self.updated_to = self.update_available.take();
+                        }
+                        self.feedback = Some((
+                            if ok {
+                                format!("{task}: готово")
+                            } else {
+                                format!("{task}: ошибка")
+                            },
+                            if ok { STATUS_OK } else { STATUS_ERR },
+                        ));
+                        if matches!(task.as_str(), "Патч" | "Откат") {
+                            self.start_status_check(true);
                         }
                     }
                 }
             }
         }
-        if self.refresh_status && !self.running {
-            self.refresh_status = false;
-            self.run_task("__status__", vec!["--status".into()]);
-            dirty = true;
+        changed
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.editing_asar = false;
+        self.focus = match tab {
+            Tab::System => Focus::AsarInput,
+            _ => tab_opt_indices(tab)
+                .first()
+                .copied()
+                .map(Focus::Opt)
+                .unwrap_or(Focus::TabBtn(tab)),
+        };
+    }
+
+    fn tab_focus_items(&self) -> Vec<Focus> {
+        if self.tab == Tab::System {
+            vec![Focus::AsarInput, Focus::StatusBtn, Focus::ResetBtn]
+        } else {
+            tab_opt_indices(self.tab)
+                .into_iter()
+                .map(Focus::Opt)
+                .collect()
         }
-        dirty
     }
 
-    fn focus_order(&self) -> Vec<Focus> {
-        let mut v = vec![
-            Focus::Patch,
-            Focus::Restore,
-            Focus::ClearCache,
-            Focus::Shortcut,
-            Focus::ToggleAdv,
-        ];
-        if self.expanded {
-            for i in 0..OPTS.len() {
-                v.push(Focus::Opt(i));
-            }
-            v.push(Focus::AsarInput);
-            v.push(Focus::StatusBtn);
-        }
-        v
-    }
-
-    fn move_focus(&mut self, delta: isize) {
-        let order = self.focus_order();
-        let idx = order.iter().position(|f| *f == self.focus).unwrap_or(0) as isize;
-        let len = order.len() as isize;
-        let next = ((idx + delta) % len + len) % len;
-        self.focus = order[next as usize];
-    }
-
-    fn move_vertical(&mut self, down: bool) {
-        if !self.expanded {
-            match (self.focus, down) {
-                (Focus::Patch, true) => self.focus = Focus::Restore,
-                (Focus::Restore | Focus::ClearCache | Focus::Shortcut, true) => {
-                    self.focus = Focus::ToggleAdv
-                }
-                (Focus::ToggleAdv, false) => self.focus = Focus::Restore,
-                (Focus::Restore | Focus::ClearCache | Focus::Shortcut, false) => {
-                    self.focus = Focus::Patch
-                }
-                _ => self.move_focus(if down { 1 } else { -1 }),
-            }
+    fn activate(&mut self, target: Focus) {
+        if self.running {
             return;
         }
-        // Expanded 2-column grid (Opt 0..4 left, Opt 4..8 right; Row 5: Opt 8 left, Opt 9 right)
-        match (self.focus, down) {
-            (Focus::Patch, true) => self.focus = Focus::Restore,
-            (Focus::Restore | Focus::ClearCache | Focus::Shortcut, true) => {
-                self.focus = Focus::ToggleAdv
-            }
-            (Focus::ToggleAdv, true) => self.focus = Focus::Opt(0),
-            (Focus::Opt(i), true) if i <= 2 => self.focus = Focus::Opt(i + 1),
-            (Focus::Opt(3), true) => self.focus = Focus::Opt(8),
-            (Focus::Opt(i), true) if (4..=6).contains(&i) => self.focus = Focus::Opt(i + 1),
-            (Focus::Opt(7), true) => self.focus = Focus::Opt(9),
-            (Focus::Opt(8) | Focus::Opt(9), true) => self.focus = Focus::AsarInput,
-            (Focus::AsarInput | Focus::StatusBtn, true) => self.focus = Focus::Patch,
-            (Focus::Patch, false) => self.focus = Focus::AsarInput,
-            (Focus::Restore | Focus::ClearCache | Focus::Shortcut, false) => {
-                self.focus = Focus::Patch
-            }
-            (Focus::ToggleAdv, false) => self.focus = Focus::Restore,
-            (Focus::Opt(0) | Focus::Opt(4), false) => self.focus = Focus::ToggleAdv,
-            (Focus::Opt(i), false) if (1..=3).contains(&i) || (5..=7).contains(&i) => {
-                self.focus = Focus::Opt(i - 1)
-            }
-            (Focus::Opt(8), false) => self.focus = Focus::Opt(3),
-            (Focus::Opt(9), false) => self.focus = Focus::Opt(7),
-            (Focus::AsarInput | Focus::StatusBtn, false) => self.focus = Focus::Opt(8),
-            _ => self.move_focus(if down { 1 } else { -1 }),
-        }
-    }
-
-    fn move_horizontal(&mut self, right: bool) {
-        match self.focus {
-            Focus::Restore => {
-                self.focus = if right {
-                    Focus::ClearCache
-                } else {
-                    Focus::Shortcut
-                }
-            }
-            Focus::ClearCache => {
-                self.focus = if right {
-                    Focus::Shortcut
-                } else {
-                    Focus::Restore
-                }
-            }
-            Focus::Shortcut => {
-                self.focus = if right {
-                    Focus::Restore
-                } else {
-                    Focus::ClearCache
-                }
-            }
-            Focus::Opt(i) if i < 4 => self.focus = Focus::Opt(i + 4),
-            Focus::Opt(i) if (4..8).contains(&i) => self.focus = Focus::Opt(i - 4),
-            Focus::Opt(8) => self.focus = Focus::Opt(9),
-            Focus::Opt(9) => self.focus = Focus::Opt(8),
-            Focus::AsarInput => self.focus = Focus::StatusBtn,
-            Focus::StatusBtn => self.focus = Focus::AsarInput,
-            _ => self.move_focus(if right { 1 } else { -1 }),
-        }
-    }
-
-    fn trigger(&mut self, target: Focus) {
         match target {
-            Focus::Patch => {
-                let args = self.patch_args();
-                self.run_task("Патч", args);
-            }
+            Focus::Patch => self.spawn_task("Патч", self.patch_args(), false),
             Focus::Restore => {
-                let mut a = vec!["--restore".to_string()];
-                // Respect the "Автозакрытие" toggle (OPTS[1]).
-                if !self.enabled[1] {
-                    a.push("--no-close-tgc".to_string());
+                let mut args = vec!["--restore".to_string()];
+                if !self.asar.trim().is_empty() {
+                    args.push("--asar".to_string());
+                    args.push(self.asar.trim().to_string());
                 }
-                self.run_task("Откат", a);
+                self.spawn_task("Откат", args, false);
             }
             Focus::ClearCache => {
-                self.run_task("Очистка кэша", vec!["--clear-cache".into()]);
+                self.spawn_task("Очистка кэша", vec!["--clear-cache".to_string()], false);
             }
             Focus::Shortcut => {
-                self.run_task("Ярлык", vec!["--shortcut".into()]);
-            }
-            Focus::ToggleAdv => {
-                self.expanded = !self.expanded;
-                if !self.expanded {
-                    self.editing_asar = false;
-                    if matches!(
-                        self.focus,
-                        Focus::Opt(_) | Focus::AsarInput | Focus::StatusBtn
-                    ) {
-                        self.focus = Focus::ToggleAdv;
-                    }
+                let mut args = vec!["--shortcut".to_string()];
+                if !self.asar.trim().is_empty() {
+                    args.push("--asar".to_string());
+                    args.push(self.asar.trim().to_string());
                 }
+                self.spawn_task("Ярлык", args, false);
             }
             Focus::UpdateBtn => {
-                if self.update_available.is_some() && self.updated_to.is_none() {
-                    self.run_task("Обновление", vec!["--update".into()]);
+                if self.update_available.is_some() {
+                    self.spawn_task("Обновление", vec!["--update".to_string()], false);
                 }
             }
+            Focus::TabBtn(t) => self.switch_tab(t),
             Focus::Opt(i) => {
-                if i < OPTS.len() && OPTS[i].is_supported() {
-                    self.enabled[i] = !self.enabled[i];
+                if let Some(spec) = OPTS.get(i) {
+                    if spec.is_supported() {
+                        self.enabled[i] = !self.enabled[i];
+                    }
                 }
             }
-            Focus::AsarInput => {
-                self.editing_asar = true;
-            }
-            Focus::StatusBtn => {
-                self.refresh_status = true;
-            }
+            Focus::AsarInput => self.editing_asar = !self.editing_asar,
+            Focus::StatusBtn => self.start_status_check(false),
+            Focus::ResetBtn => self.reset_defaults(),
+            Focus::LogArea => {}
         }
     }
 
-    fn scroll_log(&mut self, delta: isize) {
-        let (_, _, lw, lh) = self.log_box_rect;
-        if lw == 0 || lh == 0 {
+    fn move_vertical(&mut self, delta: isize) {
+        let items = self.tab_focus_items();
+        if items.is_empty() {
             return;
         }
-        let wrapped = self.wrapped_log_lines(lw as usize);
-        let max_scroll = wrapped.len().saturating_sub(lh as usize);
-        let cur = if self.follow_log {
-            max_scroll
+        if let Some(pos) = items.iter().position(|f| *f == self.focus) {
+            let next = (pos as isize + delta).clamp(0, items.len() as isize - 1) as usize;
+            self.focus = items[next];
         } else {
-            self.log_scroll.min(max_scroll)
-        };
-        let next = (cur as isize + delta).clamp(0, max_scroll as isize) as usize;
-        self.log_scroll = next;
-        self.follow_log = next >= max_scroll;
-    }
-
-    fn wrapped_log_lines(&self, width: usize) -> Vec<String> {
-        let mut out = Vec::with_capacity(self.log.len());
-        for line in &self.log {
-            out.extend(wrap_lines(line, width));
+            self.focus = if delta >= 0 {
+                items[0]
+            } else {
+                *items.last().unwrap()
+            };
         }
-        out
     }
 
     fn handle_event(&mut self, ev: Event) -> bool {
         if self.editing_asar {
             match ev {
-                Event::Enter | Event::Esc => {
+                Event::Esc | Event::Enter => {
                     self.editing_asar = false;
-                    self.refresh_status = true;
-                }
-                Event::Tab => {
-                    self.editing_asar = false;
-                    self.move_focus(1);
-                }
-                Event::BackTab => {
-                    self.editing_asar = false;
-                    self.move_focus(-1);
+                    return false;
                 }
                 Event::Backspace => {
                     self.asar.pop();
-                }
-                Event::Space => {
-                    self.asar.push(' ');
+                    return false;
                 }
                 Event::Char(c) => {
-                    if !c.is_control() {
+                    if self.asar.len() < 260 {
                         self.asar.push(c);
                     }
-                }
-                Event::Click { col, row } => {
-                    self.editing_asar = false;
-                    if let Some(hit) = self.hits.iter().copied().find(|h| h.contains(col, row)) {
-                        self.focus = hit.target;
-                        self.trigger(hit.target);
-                    }
+                    return false;
                 }
                 Event::Quit => return true,
-                _ => {}
+                _ => return false,
             }
-            return false;
         }
 
         match ev {
             Event::Quit => return true,
-            Event::Esc => {
-                if self.expanded {
-                    self.expanded = false;
-                    self.focus = Focus::ToggleAdv;
+            Event::Esc => return true,
+            Event::Char('q') | Event::Char('Q') | Event::Char('й') | Event::Char('Й') => {
+                return true
+            }
+            Event::Char('1') => self.switch_tab(Tab::Perf),
+            Event::Char('2') => self.switch_tab(Tab::Client),
+            Event::Char('3') => self.switch_tab(Tab::Notifs),
+            Event::Char('4') => self.switch_tab(Tab::System),
+            Event::Char('u') | Event::Char('U') | Event::Char('г') | Event::Char('Г') => {
+                self.activate(Focus::UpdateBtn);
+            }
+            Event::Char('a') | Event::Char('A') | Event::Char('ф') | Event::Char('Ф') => {
+                if self.tab == Tab::Notifs {
+                    self.set_all_notifs(true);
+                }
+            }
+            Event::Char('n') | Event::Char('N') | Event::Char('т') | Event::Char('Т') => {
+                if self.tab == Tab::Notifs {
+                    self.set_all_notifs(false);
+                }
+            }
+            Event::Tab => {
+                let next = (self.tab.index() + 1) % ALL_TABS.len();
+                self.switch_tab(ALL_TABS[next]);
+            }
+            Event::BackTab => {
+                let prev = (self.tab.index() + ALL_TABS.len() - 1) % ALL_TABS.len();
+                self.switch_tab(ALL_TABS[prev]);
+            }
+            Event::Left => {
+                let prev = (self.tab.index() + ALL_TABS.len() - 1) % ALL_TABS.len();
+                self.switch_tab(ALL_TABS[prev]);
+            }
+            Event::Right => {
+                let next = (self.tab.index() + 1) % ALL_TABS.len();
+                self.switch_tab(ALL_TABS[next]);
+            }
+            Event::Up | Event::WheelUp => {
+                if self.running {
+                    self.log_scroll = self.log_scroll.saturating_add(1);
                 } else {
-                    return true;
+                    self.move_vertical(-1);
                 }
             }
-            Event::Tab => self.move_focus(1),
-            Event::BackTab => self.move_focus(-1),
-            Event::Up => self.move_vertical(false),
-            Event::Down => self.move_vertical(true),
-            Event::Left => self.move_horizontal(false),
-            Event::Right => self.move_horizontal(true),
-            Event::Enter | Event::Space => self.trigger(self.focus),
-            Event::PageUp | Event::WheelUp => self.scroll_log(-3),
-            Event::PageDown | Event::WheelDown => self.scroll_log(3),
-            Event::Char(c) => match c {
-                'q' | 'Q' | 'й' | 'Й' => return true,
-                'a' | 'A' | 'ф' | 'Ф' => self.trigger(Focus::ToggleAdv),
-                'r' | 'R' | 'к' | 'К' => self.trigger(Focus::Restore),
-                'c' | 'C' | 'с' | 'С' => self.trigger(Focus::ClearCache),
-                's' | 'S' | 'ы' | 'Ы' => self.trigger(Focus::Shortcut),
-                'l' | 'L' | 'д' | 'Д' => self.trigger(Focus::StatusBtn),
-                'u' | 'U' | 'г' | 'Г' => self.trigger(Focus::UpdateBtn),
-                _ => {}
-            },
+            Event::Down | Event::WheelDown => {
+                if self.running {
+                    self.log_scroll = self.log_scroll.saturating_sub(1);
+                } else {
+                    self.move_vertical(1);
+                }
+            }
+            Event::PageUp => {
+                if self.running {
+                    self.log_scroll = self.log_scroll.saturating_add(6);
+                } else {
+                    self.move_vertical(-5);
+                }
+            }
+            Event::PageDown => {
+                if self.running {
+                    self.log_scroll = self.log_scroll.saturating_sub(6);
+                } else {
+                    self.move_vertical(5);
+                }
+            }
+            Event::Space => {
+                if matches!(self.focus, Focus::Opt(_)) || self.focus == Focus::AsarInput {
+                    self.activate(self.focus);
+                }
+            }
+            Event::Enter => {
+                if matches!(self.focus, Focus::Opt(_)) {
+                    self.activate(Focus::Patch);
+                } else {
+                    self.activate(self.focus);
+                }
+            }
             Event::Click { col, row } => {
-                if let Some(hit) = self.hits.iter().copied().find(|h| h.contains(col, row)) {
+                if let Some(hit) = self.hits.iter().rev().find(|h| h.contains(col, row)).copied() {
                     self.focus = hit.target;
-                    self.trigger(hit.target);
+                    self.activate(hit.target);
                 }
             }
-            Event::Backspace | Event::Resize => {}
+            Event::Char(_) | Event::Resize | Event::Backspace => {}
         }
         false
     }
 
-    // ========================================================================
-    // Rendering
-    // ========================================================================
+    fn status_badge(&self) -> (&'static str, Rgb) {
+        match self.patch_state {
+            PatchState::Checking => ("[проверка…]", TEXT_DIM),
+            PatchState::Patched => ("[пропатчен]", STATUS_OK),
+            PatchState::Unpatched => ("[оригинал]", STATUS_WARN),
+            PatchState::NotFound => ("[не найден]", STATUS_ERR),
+            PatchState::Unknown => ("[неизвестно]", TEXT_DIM),
+        }
+    }
 
     fn render(&mut self, cv: &mut Canvas) {
         self.hits.clear();
-        self.log_box_rect = (0, 0, 0, 0);
-        cv.begin(BG_WINDOW);
-
         let cols = cv.cols;
         let rows = cv.rows;
-        if !self.expanded {
-            let card_w = cols.min(68).max(40);
-            let card_x = cols.saturating_sub(card_w) / 2;
-            let inner_x = card_x + 2;
-            let inner_w = card_w.saturating_sub(4);
-            self.render_collapsed(cv, card_x, card_w, inner_x, inner_w, rows);
-        } else {
-            let card_w = cols.min(76).max(40);
-            let card_x = cols.saturating_sub(card_w) / 2;
-            let inner_x = card_x + 2;
-            let inner_w = card_w.saturating_sub(4);
-            self.render_expanded(cv, card_x, card_w, inner_x, inner_w, rows);
-        }
-    }
+        cv.clear(BG_WINDOW);
 
-    fn status_badge(&self) -> (&'static str, Rgb) {
-        match self.patch_state {
-            PatchState::Checking => ("[проверка...]", STATUS_WARN),
-            PatchState::Unpatched => ("[не пропатчен]", TEXT_MUTED),
-            PatchState::Patched => ("[пропатчен]", STATUS_OK),
-            PatchState::NotFound => ("[не найден]", STATUS_ERR),
-            PatchState::Unknown => ("[неизвестно]", TEXT_MUTED),
-        }
-    }
-
-    fn render_collapsed(
-        &mut self,
-        cv: &mut Canvas,
-        card_x: u16,
-        card_w: u16,
-        inner_x: u16,
-        inner_w: u16,
-        rows: u16,
-    ) {
-        let card_h = 14u16.min(rows);
+        let card_w = cols.min(92).max(20);
+        let card_h = rows.min(30).max(16);
+        let card_x = cols.saturating_sub(card_w) / 2;
         let card_y = rows.saturating_sub(card_h) / 2;
         cv.draw_box(card_x, card_y, card_w, card_h, BORDER_SUBTLE, BG_WINDOW);
 
+        let ix = card_x + 2;
+        let iw = card_w.saturating_sub(4);
         let mut y = card_y + 1;
 
-        // Top section: turtle icon (left) + title/status & main button (right)
-        let turtle = turtle_half_block_rows();
-        for (i, line) in turtle.iter().enumerate() {
-            if y + (i as u16) < card_y + card_h - 1 {
-                cv.put(inner_x + 1, y + i as u16, TEXT_PRIMARY, BG_WINDOW, false, line);
-            }
-        }
-
-        let rx = inner_x + 18;
-        let rw = inner_w.saturating_sub(18);
+        // --- Header row 1: Title + status badge + [ ПРОПАТЧИТЬ ] ---
+        let patch_w = 22u16.min(iw / 2);
+        let patch_x = ix + iw.saturating_sub(patch_w);
         let title = match &self.tgc_version {
             Some(v) => format!("Tortuga Game Club {v}"),
             None => "Tortuga Game Club".to_string(),
         };
+        let max_title = iw.saturating_sub(patch_w + 2) as usize;
+        let t_str = truncate_chars(&title, max_title);
+        cv.put(ix, y, TEXT_PRIMARY, BG_WINDOW, true, &t_str);
         let (badge, badge_col) = self.status_badge();
-        cv.put(
-            rx,
-            y,
-            TEXT_PRIMARY,
-            BG_WINDOW,
-            true,
-            &truncate_chars(&title, rw as usize),
-        );
-        let badge_x = rx + title.chars().count() as u16 + 1;
-        if badge_x + badge.chars().count() as u16 <= inner_x + inner_w {
-            cv.put(badge_x, y, badge_col, BG_WINDOW, false, badge);
-        } else {
-            cv.put(rx, y + 1, badge_col, BG_WINDOW, false, badge);
-        }
-        if let Some(ver) = &self.updated_to {
-            let msg = format!("tgc-patch v{ver} установлен — перезапустите");
-            cv.put(
-                rx,
-                y + 1,
-                STATUS_OK,
-                BG_WINDOW,
-                false,
-                &truncate_chars(&msg, rw as usize),
-            );
-        } else if let Some(ver) = &self.update_available {
-            let msg = format!("v{} → v{ver} [Обновить (u)]", env!("CARGO_PKG_VERSION"));
-            let disp = truncate_chars(&msg, rw as usize);
-            cv.put(rx, y + 1, AMBER_FOCUS, BG_WINDOW, true, &disp);
-            self.hits.push(Hit {
-                x: rx,
-                y: y + 1,
-                w: disp.chars().count() as u16,
-                h: 1,
-                target: Focus::UpdateBtn,
-            });
-        } else {
-            let ver_line = format!("tgc-patch v{}", env!("CARGO_PKG_VERSION"));
-            cv.put(rx, y + 1, TEXT_DIM, BG_WINDOW, false, &ver_line);
-        }
-
-        // Big amber double-bordered primary button
-        let btn_w = rw.min(34).max(20);
-        let btn_y = y + 2;
-        self.draw_patch_button(cv, rx, btn_y, btn_w);
-
-        let (sub_text, sub_col) = if self.running && !self.silent {
-            (
-                format!("выполняется: {}...", task_lower(&self.active_task)),
-                STATUS_WARN,
-            )
-        } else if let Some((msg, col)) = &self.feedback {
-            (msg.clone(), *col)
-        } else {
-            let (on, total) = self.recommended_counts();
-            if on == total {
-                ("рекомендуемые оптимизации включены".to_string(), TEXT_MUTED)
-            } else {
-                (format!("включено рекомендуемых: {on} из {total}"), STATUS_WARN)
-            }
-        };
-        cv.put(
-            rx,
-            btn_y + 3,
-            sub_col,
-            BG_WINDOW,
-            false,
-            &truncate_chars(&sub_text, rw as usize),
-        );
-
-        y += 7;
-        if y + 3 >= card_y + card_h {
-            return;
-        }
-
-        // Divider + compact secondary buttons
-        cv.hline(inner_x, y, inner_w, BORDER_SUBTLE, BG_WINDOW);
-        y += 1;
-        self.draw_compact_secondary_row(cv, inner_x, y, inner_w);
-        y += 1;
-
-        // Toggle link for advanced settings
-        let (on, total) = self.recommended_counts();
-        let adv_label = format!("▸ + Расширенные настройки ({on}/{total} вкл.)");
-        let adv_focused = self.focus == Focus::ToggleAdv;
-        let adv_fg = if adv_focused {
-            AMBER_FOCUS
-        } else {
-            TEXT_MUTED
-        };
-        let adv_bg = if adv_focused { BG_OPT_FOCUS } else { BG_WINDOW };
-        cv.put(inner_x, y, adv_fg, adv_bg, adv_focused, &adv_label);
-        self.hits.push(Hit {
-            x: inner_x,
-            y,
-            w: adv_label.chars().count() as u16,
-            h: 1,
-            target: Focus::ToggleAdv,
-        });
-
-        // Footer hints
-        let fy = card_y + card_h - 3;
-        if fy > y {
-            cv.hline(inner_x, fy, inner_w, BORDER_SUBTLE, BG_WINDOW);
-            let hint = "↑↓/Tab выбор · Enter пуск · a настройки · Мышь OK · q выход";
-            cv.put(
-                inner_x,
-                fy + 1,
-                TEXT_DIM,
-                BG_WINDOW,
-                false,
-                &truncate_chars(hint, inner_w as usize),
-            );
-        }
-    }
-
-    fn render_expanded(
-        &mut self,
-        cv: &mut Canvas,
-        card_x: u16,
-        card_w: u16,
-        inner_x: u16,
-        inner_w: u16,
-        rows: u16,
-    ) {
-        let card_h = rows.min(24);
-        let card_y = rows.saturating_sub(card_h) / 2;
-        cv.draw_box(card_x, card_y, card_w, card_h, BORDER_SUBTLE, BG_WINDOW);
-
-        let mut y = card_y + 1;
-
-        // Compact top bar: Title + patch state + [ ПРОПАТЧИТЬ ]
-        let title = match &self.tgc_version {
-            Some(v) => format!("Tortuga Game Club {v}"),
-            None => "Tortuga Game Club".to_string(),
-        };
-        let (badge, badge_col) = self.status_badge();
-        let patch_w = 22u16;
-        let patch_x = inner_x + inner_w.saturating_sub(patch_w);
-        let max_hdr = inner_w.saturating_sub(patch_w + 2);
-        let title_str = truncate_chars(&title, max_hdr as usize);
-        cv.put(inner_x, y, TEXT_PRIMARY, BG_WINDOW, true, &title_str);
-        let bx = inner_x + title_str.chars().count() as u16 + 1;
+        let bx = ix + t_str.chars().count() as u16 + 1;
         if bx + badge.chars().count() as u16 <= patch_x.saturating_sub(1) {
             cv.put(bx, y, badge_col, BG_WINDOW, false, badge);
         }
-        self.draw_compact_patch_button(cv, patch_x, y, patch_w);
-
-        y += 1;
-        if self.running && !self.silent {
-            let msg = format!("выполняется: {}...", task_lower(&self.active_task));
-            cv.put(inner_x, y, STATUS_WARN, BG_WINDOW, false, &msg);
-        } else if let Some((msg, col)) = &self.feedback {
-            cv.put(
-                inner_x,
-                y,
-                *col,
-                BG_WINDOW,
-                false,
-                &truncate_chars(msg, inner_w as usize - patch_w as usize - 1),
-            );
-        } else if let Some(ver) = &self.updated_to {
-            let msg = format!("обновлено до v{ver} — перезапустите программу");
-            cv.put(inner_x, y, STATUS_OK, BG_WINDOW, false, &msg);
-        } else if let Some(ver) = &self.update_available {
-            let msg = format!(
-                "tgc-patch v{} → доступно v{ver}  [Обновить (u)]",
-                env!("CARGO_PKG_VERSION")
-            );
-            let max_u = inner_w.saturating_sub(patch_w + 1) as usize;
-            let disp = truncate_chars(&msg, max_u);
-            cv.put(inner_x, y, AMBER_FOCUS, BG_WINDOW, true, &disp);
-            self.hits.push(Hit {
-                x: inner_x,
-                y,
-                w: disp.chars().count() as u16,
-                h: 1,
-                target: Focus::UpdateBtn,
-            });
-        } else {
-            let ver = format!("tgc-patch v{}", env!("CARGO_PKG_VERSION"));
-            cv.put(inner_x, y, TEXT_DIM, BG_WINDOW, false, &ver);
-        }
-
-        y += 1;
-        // Compact secondary button row
-        self.draw_compact_secondary_row(cv, inner_x, y, inner_w);
-        y += 1;
-
-        // Toggle link + quick hint
-        let (on, total) = self.recommended_counts();
-        let adv_label = format!("▾ - Расширенные настройки ({on}/{total} рек. вкл.)");
-        let adv_focused = self.focus == Focus::ToggleAdv;
-        cv.put(
-            inner_x,
-            y,
-            if adv_focused {
-                AMBER_FOCUS
-            } else {
-                TEXT_PRIMARY
-            },
-            if adv_focused { BG_OPT_FOCUS } else { BG_WINDOW },
-            adv_focused,
-            &adv_label,
-        );
-        self.hits.push(Hit {
-            x: inner_x,
-            y,
-            w: adv_label.chars().count() as u16,
-            h: 1,
-            target: Focus::ToggleAdv,
-        });
-        let tip = "Space — вкл/выкл";
-        let tip_len = tip.chars().count() as u16;
-        if inner_w > adv_label.chars().count() as u16 + tip_len + 2 {
-            cv.put(
-                inner_x + inner_w - tip_len,
-                y,
-                TEXT_DIM,
-                BG_WINDOW,
-                false,
-                tip,
-            );
-        }
-        y += 1;
-
-        cv.hline(inner_x, y, inner_w, BORDER_SUBTLE, BG_WINDOW);
-        y += 1;
-
-        // Recommended 2-column checkboxes (indices 0..4 left, 4..8 right)
-        let gap = 2u16;
-        let col_w = (inner_w.saturating_sub(gap)) / 2;
-        for row_i in 0..4usize {
-            self.draw_opt_row(cv, inner_x, y + row_i as u16, col_w, row_i);
-            self.draw_opt_row(cv, inner_x + col_w + gap, y + row_i as u16, col_w, row_i + 4);
-        }
-        y += 4;
-
-        // Row 5: lite drones (8) and SWF timer leak sanitizer (9)
-        self.draw_opt_row(cv, inner_x, y, col_w, 8);
-        self.draw_opt_row(cv, inner_x + col_w + gap, y, col_w, 9);
-        y += 1;
-
-        // Row 6: optional (default-off) info-only notifications filter (10)
-        self.draw_opt_row(cv, inner_x, y, inner_w, 10);
-        y += 1;
-
-        // Human-readable explanation box for focused option
-        let (desc_title, desc_body) = match self.focus {
-            Focus::Opt(i) if i < OPTS.len() => (
-                format!(
-                    "{} ({})",
-                    OPTS[i].title,
-                    if !OPTS[i].is_supported() {
-                        "отключено, только Windows"
-                    } else if self.enabled[i] {
-                        "включено"
-                    } else {
-                        "выключено"
-                    }
-                ),
-                OPTS[i].desc,
-            ),
-            Focus::AsarInput => (
-                "Путь к app.asar".to_string(),
-                "Оставьте пустым для автопоиска. Нажмите Enter или кликните, чтобы ввести путь вручную.",
-            ),
-            Focus::StatusBtn => (
-                "Проверить статус".to_string(),
-                "Повторно проверяет версию Tortuga Game Club, состояние патча и размер кэша SwfFastCache.",
-            ),
-            _ => (
-                "Рекомендуемые настройки".to_string(),
-                "Всё нужное уже включено по умолчанию. Выберите любой пункт стрелками или мышью, чтобы прочитать пояснение или отключить.",
-            ),
-        };
-        let max_desc_w = inner_w.saturating_sub(4) as usize;
-        let full_desc = format!("{desc_title}: {desc_body}");
-        let desc_lines = wrap_lines(&full_desc, max_desc_w);
-        let box_h = if rows >= 26 && desc_lines.len() > 1 {
-            4u16
-        } else {
-            3u16
-        };
-        cv.draw_box(inner_x, y, inner_w, box_h, BORDER_SUBTLE, BG_PANEL);
-        if box_h == 4 {
-            let l0 = &desc_lines[0];
-            if let Some(pos) = l0.find(':') {
-                let head = &l0[..=pos];
-                let rest = &l0[pos + 1..];
-                cv.put(inner_x + 2, y + 1, AMBER_FOCUS, BG_PANEL, true, head);
-                cv.put(
-                    inner_x + 2 + head.chars().count() as u16,
-                    y + 1,
-                    TEXT_PRIMARY,
-                    BG_PANEL,
-                    false,
-                    rest,
-                );
-            } else {
-                cv.put(inner_x + 2, y + 1, TEXT_PRIMARY, BG_PANEL, false, l0);
-            }
-            cv.put(
-                inner_x + 2,
-                y + 2,
-                TEXT_MUTED,
-                BG_PANEL,
-                false,
-                &truncate_chars(&desc_lines[1], max_desc_w),
-            );
-        } else {
-            let one_line = truncate_chars(&full_desc, max_desc_w);
-            if let Some(pos) = one_line.find(':') {
-                let head = &one_line[..=pos];
-                let rest = &one_line[pos + 1..];
-                cv.put(inner_x + 2, y + 1, AMBER_FOCUS, BG_PANEL, true, head);
-                cv.put(
-                    inner_x + 2 + head.chars().count() as u16,
-                    y + 1,
-                    TEXT_PRIMARY,
-                    BG_PANEL,
-                    false,
-                    rest,
-                );
-            } else {
-                cv.put(inner_x + 2, y + 1, TEXT_PRIMARY, BG_PANEL, false, &one_line);
-            }
-        }
-        y += box_h;
-
-        // app.asar path input + [ Статус ]
-        let label = "app.asar: ";
-        let status_w = 10u16;
-        let input_x = inner_x + label.chars().count() as u16;
-        let input_w = inner_w.saturating_sub(label.chars().count() as u16 + status_w + 1);
-        cv.put(inner_x, y, TEXT_MUTED, BG_WINDOW, false, label);
-
-        let inp_focused = self.focus == Focus::AsarInput || self.editing_asar;
-        let inp_bg = if self.editing_asar {
-            Rgb(40, 38, 32)
-        } else {
-            BG_LOG
-        };
-        let inp_fg = if self.asar.is_empty() && !self.editing_asar {
-            TEXT_DIM
-        } else if inp_focused {
-            TEXT_PRIMARY
-        } else {
-            TEXT_MUTED
-        };
-        let disp = if self.asar.is_empty() && !self.editing_asar {
-            "пусто = автоопределение".to_string()
-        } else {
-            let mut s = self.asar.clone();
-            if self.editing_asar {
-                s.push('_');
-            }
-            let len = s.chars().count();
-            let max_c = input_w.saturating_sub(2) as usize;
-            if len > max_c {
-                s.chars().skip(len - max_c).collect()
-            } else {
-                s
-            }
-        };
-        cv.fill(input_x, y, input_w, inp_bg);
-        cv.put(
-            input_x + 1,
-            y,
-            if self.editing_asar {
-                AMBER_FOCUS
-            } else {
-                inp_fg
-            },
-            inp_bg,
-            false,
-            &disp,
-        );
-        self.hits.push(Hit {
-            x: input_x,
-            y,
-            w: input_w,
-            h: 1,
-            target: Focus::AsarInput,
-        });
-
-        let sx = inner_x + inner_w - status_w;
-        let sf = self.focus == Focus::StatusBtn;
-        cv.put(
-            sx,
-            y,
-            if sf { AMBER_TEXT } else { TEXT_PRIMARY },
-            if sf { AMBER_FOCUS } else { BG_BTN_SEC },
-            sf,
-            &center_text("Статус", status_w as usize),
-        );
-        self.hits.push(Hit {
-            x: sx,
-            y,
-            w: status_w,
-            h: 1,
-            target: Focus::StatusBtn,
-        });
-        y += 1;
-
-        // Log area fills remaining height down to footer
-        let footer_y = card_y + card_h - 2;
-        if footer_y > y + 2 {
-            let log_h = footer_y - y;
-            cv.draw_box(inner_x, y, inner_w, log_h, BORDER_SUBTLE, BG_LOG);
-            let lx = inner_x + 2;
-            let ly = y + 1;
-            let lw = inner_w.saturating_sub(4);
-            let lh = log_h.saturating_sub(2);
-            self.log_box_rect = (lx, ly, lw, lh);
-            if lh > 0 && lw > 0 {
-                let wrapped = self.wrapped_log_lines(lw as usize);
-                let max_scroll = wrapped.len().saturating_sub(lh as usize);
-                let start = if self.follow_log {
-                    max_scroll
-                } else {
-                    self.log_scroll.min(max_scroll)
-                };
-                self.log_scroll = start;
-                for (i, line) in wrapped.iter().skip(start).take(lh as usize).enumerate() {
-                    let fg = if line.contains("[ERR]") || line.contains("ошибк") {
-                        STATUS_ERR
-                    } else if line.contains("[OK]") || line.contains("<<< Готово") {
-                        STATUS_OK
-                    } else if line.contains("[WARN]") {
-                        STATUS_WARN
-                    } else if line.starts_with(">>>") {
-                        AMBER_FOCUS
-                    } else {
-                        TEXT_MUTED
-                    };
-                    cv.put(lx, ly + i as u16, fg, BG_LOG, false, line);
-                }
-                if wrapped.len() > lh as usize {
-                    let ind = if self.follow_log {
-                        " ▼ "
-                    } else {
-                        " ▲ "
-                    };
-                    cv.put(
-                        inner_x + inner_w - 5,
-                        y,
-                        TEXT_DIM,
-                        BG_LOG,
-                        false,
-                        ind,
-                    );
-                }
-            }
-        }
-
-        // Footer hint line
-        let hint = if self.editing_asar {
-            "Введите путь к app.asar · Enter/Esc сохранить · Backspace удалить"
-        } else {
-            "↑↓←→/Tab выбор · Space вкл/выкл · Enter пуск · PgUp/Dn лог · q выход"
-        };
-        cv.put(
-            inner_x,
-            footer_y,
-            TEXT_DIM,
-            BG_WINDOW,
-            false,
-            &truncate_chars(hint, inner_w as usize),
-        );
-    }
-
-    fn draw_patch_button(&mut self, cv: &mut Canvas, x: u16, y: u16, w: u16) {
-        let focused = self.focus == Focus::Patch;
-        let enabled = !self.running;
-        let label = if self.running && !self.silent {
-            "[ ВЫПОЛНЯЕТСЯ ]"
-        } else {
-            "[ ПРОПАТЧИТЬ ]"
-        };
-        let (fill, frame) = if !enabled {
-            (AMBER_DISABLED, BORDER_BTN_SEC)
-        } else if focused {
-            (AMBER_FOCUS, AMBER_FRAME)
-        } else {
-            (AMBER_FILL, BORDER_BTN_SEC)
-        };
-        let fg = if enabled { AMBER_TEXT } else { TEXT_MUTED };
-        cv.draw_box(x, y, w, 3, frame, fill);
-        cv.put(
-            x + 1,
-            y + 1,
-            fg,
-            fill,
-            true,
-            &center_text(label, w.saturating_sub(2) as usize),
-        );
-        self.hits.push(Hit {
-            x,
-            y,
-            w,
-            h: 3,
-            target: Focus::Patch,
-        });
-    }
-
-    fn draw_compact_patch_button(&mut self, cv: &mut Canvas, x: u16, y: u16, w: u16) {
-        let focused = self.focus == Focus::Patch;
-        let enabled = !self.running;
-        let label = if self.running && !self.silent {
-            "[ РАБОТАЕТ... ]"
-        } else {
-            "[ ПРОПАТЧИТЬ ]"
-        };
-        let bg = if !enabled {
+        let patch_bg = if self.running {
             AMBER_DISABLED
-        } else if focused {
+        } else if self.focus == Focus::Patch {
             AMBER_FOCUS
         } else {
             AMBER_FILL
         };
-        let fg = if enabled { AMBER_TEXT } else { TEXT_MUTED };
-        cv.put(x, y, fg, bg, true, &center_text(label, w as usize));
+        let patch_label = if self.running {
+            "  выполняется…  "
+        } else {
+            "ПРОПАТЧИТЬ [⏎]"
+        };
+        cv.fill(patch_x, y, patch_w, patch_bg);
+        cv.put_center(patch_x, y, patch_w, AMBER_TEXT, patch_bg, true, patch_label);
         self.hits.push(Hit {
-            x,
+            x: patch_x,
             y,
-            w,
+            w: patch_w,
             h: 1,
             target: Focus::Patch,
         });
-    }
+        y += 1;
 
-    fn draw_compact_secondary_row(&mut self, cv: &mut Canvas, x: u16, y: u16, total_w: u16) {
-        let gap = 2u16;
-        let bw = (total_w.saturating_sub(gap * 2)) / 3;
-        let items = [
-            (Focus::Restore, "[ Откатить ]"),
-            (Focus::ClearCache, "[ Очистить кэш ]"),
-            (Focus::Shortcut, "[ Ярлык ]"),
-        ];
-        for (i, (target, label)) in items.iter().enumerate() {
-            let bx = x + (i as u16) * (bw + gap);
-            let focused = self.focus == *target;
-            let bg = if focused {
-                BG_BTN_SEC_FOCUS
-            } else {
-                BG_BTN_SEC
-            };
-            let fg = if self.running {
-                TEXT_DIM
-            } else if focused {
-                AMBER_FOCUS
-            } else {
-                TEXT_PRIMARY
-            };
-            cv.put(
-                bx,
-                y,
-                fg,
-                bg,
-                focused,
-                &center_text(label, bw as usize),
+        // --- Header row 2: Summary / feedback / update notice ---
+        let (rec_on, rec_total) = self.recommended_counts();
+        let opt_on = self.optional_on_count();
+        let info_max = iw.saturating_sub(1) as usize;
+        if self.running && !self.silent {
+            let msg = format!("Выполняется: {}…", self.active_task);
+            cv.put(ix, y, STATUS_WARN, BG_WINDOW, false, &truncate_chars(&msg, info_max));
+        } else if let Some((msg, col)) = &self.feedback {
+            cv.put(ix, y, *col, BG_WINDOW, false, &truncate_chars(msg, info_max));
+        } else if let Some(ver) = &self.updated_to {
+            let msg = format!("Обновлено до v{ver} — перезапустите программу");
+            cv.put(ix, y, STATUS_OK, BG_WINDOW, false, &truncate_chars(&msg, info_max));
+        } else if let Some(ver) = &self.update_available {
+            let msg = format!(
+                "tgc-patch v{} → доступна v{ver} [Обновить (u)]",
+                env!("CARGO_PKG_VERSION")
             );
+            let disp = truncate_chars(&msg, info_max);
+            cv.put(ix, y, AMBER_FOCUS, BG_WINDOW, true, &disp);
+            self.hits.push(Hit {
+                x: ix,
+                y,
+                w: disp.chars().count() as u16,
+                h: 1,
+                target: Focus::UpdateBtn,
+            });
+        } else {
+            let msg = format!(
+                "tgc-patch v{} • {rec_on}/{rec_total} рек. • {opt_on} опц.",
+                env!("CARGO_PKG_VERSION")
+            );
+            cv.put(ix, y, TEXT_DIM, BG_WINDOW, false, &truncate_chars(&msg, info_max));
+        }
+        y += 1;
+
+        // --- Header row 3: Secondary action buttons ---
+        let mut bx = ix;
+        for (label, target) in [
+            (" Откатить ", Focus::Restore),
+            (" Очистить кэш ", Focus::ClearCache),
+            (" Ярлык ", Focus::Shortcut),
+        ] {
+            let w = label.chars().count() as u16;
+            if bx + w > ix + iw {
+                break;
+            }
+            let focused = self.focus == target;
+            let bg = if focused { BG_BTN_SEC_FOCUS } else { BG_BTN_SEC };
+            let fg = if focused { TEXT_PRIMARY } else { TEXT_MUTED };
+            cv.put(bx, y, fg, bg, focused, label);
             self.hits.push(Hit {
                 x: bx,
                 y,
-                w: bw,
+                w,
                 h: 1,
-                target: *target,
+                target,
+            });
+            bx += w + 2;
+        }
+        y += 1;
+
+        // Divider above tabs
+        cv.hline(ix, y, iw, BORDER_SUBTLE, BG_WINDOW);
+        y += 1;
+
+        // --- Tab bar ---
+        let mut tx = ix;
+        for (i, tab) in ALL_TABS.iter().enumerate() {
+            let active = self.tab == *tab;
+            let label = if *tab == Tab::System {
+                format!(" {} {} ", i + 1, tab.label())
+            } else {
+                let (on, total) = tab_counts(&self.enabled, *tab);
+                format!(" {} {} {on}/{total} ", i + 1, tab.label())
+            };
+            let w = label.chars().count() as u16;
+            if tx + w > ix + iw {
+                break;
+            }
+            let bg = if active { BG_TAB_ACTIVE } else { BG_BTN_SEC };
+            let fg = if active { AMBER_FOCUS } else { TEXT_MUTED };
+            cv.put(tx, y, fg, bg, active, &label);
+            self.hits.push(Hit {
+                x: tx,
+                y,
+                w,
+                h: 1,
+                target: Focus::TabBtn(*tab),
+            });
+            tx += w + 1;
+        }
+        y += 1;
+
+        cv.hline(ix, y, iw, BORDER_SUBTLE, BG_WINDOW);
+        y += 1;
+
+        // Reserve bottom: divider (1) + desc title (1) + desc body (2) + footer (1) = 5 + border (1)
+        let footer_y = card_y + card_h - 2;
+        let desc_div_y = footer_y.saturating_sub(5);
+        let list_h = desc_div_y.saturating_sub(y) as usize;
+
+        if self.running && !self.silent || (!self.logs.is_empty() && !self.silent && matches!(self.active_task.as_str(), "Патч" | "Откат" | "Очистка кэша" | "Ярлык" | "Обновление" | "Статус")) {
+            // Show live log if task running or user just finished a visible task
+            self.render_log(cv, ix, y, iw, list_h);
+        } else if self.tab == Tab::System {
+            self.render_system_tab(cv, ix, y, iw, list_h);
+        } else {
+            self.render_opt_list(cv, ix, y, iw, list_h);
+        }
+
+        // --- Description panel ---
+        cv.hline(ix, desc_div_y, iw, BORDER_SUBTLE, BG_WINDOW);
+        let (dt, db) = self.description_text();
+        cv.put(
+            ix,
+            desc_div_y + 1,
+            AMBER_FOCUS,
+            BG_WINDOW,
+            true,
+            &truncate_chars(&dt, iw as usize),
+        );
+        let wrapped = wrap_chars(db, iw as usize, 2);
+        for (li, line) in wrapped.iter().enumerate() {
+            cv.put(ix, desc_div_y + 2 + li as u16, TEXT_MUTED, BG_WINDOW, false, line);
+        }
+
+        // --- Footer hints ---
+        cv.hline(ix, footer_y.saturating_sub(1), iw, BORDER_SUBTLE, BG_WINDOW);
+        let hint = if self.editing_asar {
+            "Введите путь к app.asar • Enter / Esc — завершить ввод"
+        } else if self.tab == Tab::Notifs {
+            "↑↓ выбор  Space вкл/выкл  a/n все/снять  1–4 вкладки  ⏎ патч  q выход"
+        } else {
+            "↑↓ выбор  Space вкл/выкл  1–4 вкладки  Tab след.  ⏎ патч  q выход"
+        };
+        cv.put(
+            ix,
+            footer_y,
+            TEXT_DIM,
+            BG_WINDOW,
+            false,
+            &truncate_chars(hint, iw as usize),
+        );
+    }
+
+    fn render_opt_list(&mut self, cv: &mut Canvas, x: u16, y: u16, w: u16, h: usize) {
+        if h == 0 {
+            return;
+        }
+        let items = tab_opt_indices(self.tab);
+        let ti = self.tab.index();
+        let focused_pos = match self.focus {
+            Focus::Opt(fi) => items.iter().position(|&id| id == fi),
+            _ => None,
+        };
+        if let Some(fp) = focused_pos {
+            if fp < self.scroll[ti] {
+                self.scroll[ti] = fp;
+            } else if fp >= self.scroll[ti] + h {
+                self.scroll[ti] = fp + 1 - h;
+            }
+        }
+        let max_scroll = items.len().saturating_sub(h);
+        if self.scroll[ti] > max_scroll {
+            self.scroll[ti] = max_scroll;
+        }
+        let start = self.scroll[ti];
+        for row in 0..h {
+            let idx_in_list = start + row;
+            if idx_in_list >= items.len() {
+                break;
+            }
+            let opt_idx = items[idx_in_list];
+            let spec = &OPTS[opt_idx];
+            let ry = y + row as u16;
+            let supported = spec.is_supported();
+            let on = supported && self.enabled[opt_idx];
+            let focused = self.focus == Focus::Opt(opt_idx);
+            let bg = if focused { BG_OPT_FOCUS } else { BG_WINDOW };
+            cv.fill(x, ry, w, bg);
+            let ptr = if focused { "▸" } else { " " };
+            let mark = if !supported {
+                "[-]"
+            } else if on {
+                "[✓]"
+            } else {
+                "[ ]"
+            };
+            let mark_col = if !supported {
+                TEXT_DIM
+            } else if on {
+                STATUS_OK
+            } else {
+                TEXT_MUTED
+            };
+            let tag = if !supported {
+                "только Win"
+            } else if spec.recommended {
+                "реком."
+            } else {
+                "опц."
+            };
+            let tag_col = if !supported {
+                TEXT_DIM
+            } else if spec.recommended {
+                STATUS_OK
+            } else {
+                TEXT_DIM
+            };
+            cv.put(x, ry, AMBER_FOCUS, bg, focused, ptr);
+            cv.put(x + 2, ry, mark_col, bg, on, mark);
+            let tag_w = tag.chars().count() as u16;
+            let max_title = w.saturating_sub(7 + tag_w + 1) as usize;
+            let title_col = if !supported {
+                TEXT_DIM
+            } else if focused || on {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            };
+            cv.put(
+                x + 6,
+                ry,
+                title_col,
+                bg,
+                focused,
+                &truncate_chars(spec.title, max_title),
+            );
+            if w > tag_w + 8 {
+                cv.put(x + w - tag_w, ry, tag_col, bg, false, tag);
+            }
+            self.hits.push(Hit {
+                x,
+                y: ry,
+                w,
+                h: 1,
+                target: Focus::Opt(opt_idx),
             });
         }
     }
 
-    fn draw_opt_row(&mut self, cv: &mut Canvas, x: u16, y: u16, w: u16, idx: usize) {
-        let spec = &OPTS[idx];
-        let supported = spec.is_supported();
-        let on = supported && self.enabled[idx];
-        let focused = self.focus == Focus::Opt(idx);
-        let bg = if focused { BG_OPT_FOCUS } else { BG_WINDOW };
-        let prefix = if focused { "▸" } else { " " };
-        let mark = if on { "[x]" } else { "[ ]" };
-        let mark_col = if on { STATUS_OK } else { TEXT_DIM };
-        let title_col = if !supported {
-            if focused {
-                TEXT_MUTED
+    fn render_system_tab(&mut self, cv: &mut Canvas, x: u16, y: u16, w: u16, h: usize) {
+        if h < 4 {
+            return;
+        }
+        cv.put(x, y, TEXT_MUTED, BG_WINDOW, false, "Путь к app.asar (пусто = автопоиск):");
+        let input_y = y + 1;
+        let focused_in = self.focus == Focus::AsarInput || self.editing_asar;
+        let bg = if focused_in { BG_OPT_FOCUS } else { BG_PANEL };
+        cv.fill(x, input_y, w, bg);
+        let disp = if self.asar.is_empty() {
+            if self.editing_asar {
+                "│".to_string()
             } else {
-                TEXT_DIM
+                "(автопоиск)".to_string()
             }
-        } else if focused || on {
-            TEXT_PRIMARY
+        } else if self.editing_asar {
+            format!("{}│", self.asar)
         } else {
-            TEXT_MUTED
+            self.asar.clone()
         };
-        cv.fill(x, y, w, bg);
-        cv.put(x, y, AMBER_FOCUS, bg, false, prefix);
-        cv.put(x + 1, y, mark_col, bg, on, mark);
-        let max_t = w.saturating_sub(5) as usize;
-        let label = if !spec.recommended {
-            format!("{} (опц.)", spec.title)
+        let fg = if self.asar.is_empty() && !self.editing_asar {
+            TEXT_DIM
         } else {
-            spec.title.to_string()
+            TEXT_PRIMARY
         };
         cv.put(
-            x + 5,
-            y,
-            title_col,
+            x + 1,
+            input_y,
+            fg,
             bg,
-            focused,
-            &truncate_chars(&label, max_t),
+            focused_in,
+            &truncate_chars(&disp, w.saturating_sub(2) as usize),
         );
+        self.hits.push(Hit {
+            x,
+            y: input_y,
+            w,
+            h: 1,
+            target: Focus::AsarInput,
+        });
+
+        let btn_y = y + 3;
+        let mut bx = x;
+        for (label, target) in [
+            (" Проверить статус ", Focus::StatusBtn),
+            (" Сбросить к рекомендуемым ", Focus::ResetBtn),
+        ] {
+            let bw = label.chars().count() as u16;
+            if bx + bw > x + w {
+                break;
+            }
+            let focused = self.focus == target;
+            let bbg = if focused { BG_BTN_SEC_FOCUS } else { BG_BTN_SEC };
+            let bfg = if focused { TEXT_PRIMARY } else { TEXT_MUTED };
+            cv.put(bx, btn_y, bfg, bbg, focused, label);
+            self.hits.push(Hit {
+                x: bx,
+                y: btn_y,
+                w: bw,
+                h: 1,
+                target,
+            });
+            bx += bw + 2;
+        }
+
+        if h >= 6 {
+            let cats = self.selected_notif_cats();
+            let notif_summary = if cats.is_empty() {
+                "отключено (все показываются)".to_string()
+            } else {
+                cats.join(", ")
+            };
+            cv.put(
+                x,
+                y + 5,
+                TEXT_DIM,
+                BG_WINDOW,
+                false,
+                &truncate_chars(
+                    &format!("Скрываемые уведомления: {notif_summary}"),
+                    w as usize,
+                ),
+            );
+        }
+    }
+
+    fn render_log(&mut self, cv: &mut Canvas, x: u16, y: u16, w: u16, h: usize) {
+        if h == 0 {
+            return;
+        }
+        cv.fill_rect(x, y, w, h as u16, BG_LOG);
+        let max_scroll = self.logs.len().saturating_sub(h);
+        if self.log_scroll > max_scroll {
+            self.log_scroll = max_scroll;
+        }
+        let end = self.logs.len().saturating_sub(self.log_scroll);
+        let start = end.saturating_sub(h);
+        for (row, line) in self.logs[start..end].iter().enumerate() {
+            let col = if line.starts_with("[OK]") {
+                STATUS_OK
+            } else if line.starts_with("[ERR]") || line.starts_with("Error") {
+                STATUS_ERR
+            } else if line.starts_with("[WARN]") {
+                STATUS_WARN
+            } else if line.starts_with(">>>") {
+                AMBER_FOCUS
+            } else {
+                TEXT_MUTED
+            };
+            cv.put(
+                x + 1,
+                y + row as u16,
+                col,
+                BG_LOG,
+                false,
+                &truncate_chars(line, w.saturating_sub(2) as usize),
+            );
+        }
         self.hits.push(Hit {
             x,
             y,
             w,
-            h: 1,
-            target: Focus::Opt(idx),
+            h: h as u16,
+            target: Focus::LogArea,
         });
+    }
+
+    fn description_text(&self) -> (String, &'static str) {
+        match self.focus {
+            Focus::Opt(i) if i < OPTS.len() => {
+                let s = &OPTS[i];
+                let state = if !s.is_supported() {
+                    "только Windows"
+                } else if self.enabled[i] {
+                    "включено"
+                } else {
+                    "выключено"
+                };
+                (format!("{} ({state})", s.title), s.desc)
+            }
+            Focus::AsarInput => (
+                "Путь к app.asar".to_string(),
+                "Оставьте пустым для автопоиска. Нажмите Space/Enter или кликните, чтобы изменить вручную.",
+            ),
+            Focus::StatusBtn => (
+                "Проверить статус".to_string(),
+                "Запрашивает версию Tortuga Game Club, состояние патча и размер кэша SwfFastCache.",
+            ),
+            Focus::ResetBtn => (
+                "Сбросить настройки".to_string(),
+                "Включает все рекомендуемые оптимизации и отключает опциональные патчи.",
+            ),
+            Focus::Restore => (
+                "Откатить".to_string(),
+                "Восстанавливает оригинальный app.asar из app.asar.bak, mms.cfg и настройки GPU.",
+            ),
+            Focus::ClearCache => (
+                "Очистить кэш".to_string(),
+                "Удаляет папку SwfFastCache с кэшированными ресурсами и аватарками.",
+            ),
+            Focus::Shortcut => (
+                "Ярлык прямого запуска".to_string(),
+                "Создаёт ярлык запуска Аватарии (app=1) напрямую в обход окна лаунчера.",
+            ),
+            _ => (
+                "Готово к патчу".to_string(),
+                "Переключайте вкладки цифрами 1–4 или ←/→. Включите нужные опции и нажмите Enter.",
+            ),
+        }
     }
 }
 
 pub fn run() -> Result<(), String> {
     let mut term = term::Term::enter().map_err(|e| format!("Failed to initialize TUI: {e}"))?;
+    #[cfg(unix)]
     let truecolor = term::supports_truecolor();
+    #[cfg(windows)]
+    let truecolor = false;
     let (cols, rows) = term.size();
     let mut canvas = Canvas::new(cols, rows, truecolor);
     let mut app = App::new();
+    term.set_title(&format!("TGC Patch v{}", env!("CARGO_PKG_VERSION")));
 
-    // Check GitHub Releases in background without blocking startup.
     {
         let tx = app.tx.clone();
         thread::spawn(move || {
@@ -2486,13 +2510,6 @@ pub fn run() -> Result<(), String> {
                 let _ = tx.send(Msg::UpdateAvailable(info.version));
             }
         });
-    }
-
-    // Set window title nicely (supported by Windows Terminal, conhost, xterm, iTerm2, etc.)
-    {
-        let mut out = io::stdout();
-        let _ = write!(out, "\x1b]0;TGC Patch v{}\x07", env!("CARGO_PKG_VERSION"));
-        let _ = out.flush();
     }
 
     let mut dirty = true;
@@ -2509,7 +2526,7 @@ pub fn run() -> Result<(), String> {
         }
         if dirty && last_draw.elapsed() >= Duration::from_millis(16) {
             app.render(&mut canvas);
-            let _ = canvas.flush();
+            let _ = canvas.flush(&term);
             dirty = false;
             last_draw = Instant::now();
         }
@@ -2528,7 +2545,6 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a stream line by line, never stopping early on invalid UTF-8.
 fn lossy_lines<R: Read>(r: R) -> impl Iterator<Item = String> {
     let mut rd = BufReader::new(r);
     std::iter::from_fn(move || {
@@ -2552,6 +2568,7 @@ mod tests {
             .filter(|o| o.recommended && o.is_supported())
             .count();
         assert_eq!(app.recommended_counts(), (expected_rec, expected_rec));
+        assert_eq!(app.optional_on_count(), 0);
         assert_eq!(app.patch_args(), vec!["--cli"]);
     }
 
@@ -2576,108 +2593,66 @@ mod tests {
     }
 
     #[test]
-    fn enabling_optional_emits_opt_in_flag() {
+    fn granular_notifs_and_editable_transfer_flags() {
         let mut app = App::new();
+        // Enable editable transfer (index 10)
         app.enabled[10] = true;
-        assert_eq!(app.patch_args(), vec!["--cli", "--hide-info-notifs"]);
+        // Enable login (11) and pets (17)
+        app.enabled[11] = true;
+        app.enabled[17] = true;
+        assert_eq!(
+            app.patch_args(),
+            vec!["--cli", "--editable-transfer", "--mute-notifs=login,pets"]
+        );
+        app.set_all_notifs(true);
+        assert_eq!(app.selected_notif_cats().len(), 9);
+        app.set_all_notifs(false);
+        assert_eq!(app.selected_notif_cats().len(), 0);
     }
 
     #[test]
     fn windows_only_options_match_platform_flags() {
         for (i, o) in OPTS.iter().enumerate() {
-            let want_win_only = matches!(i, 3 | 6);
-            assert_eq!(o.windows_only, want_win_only, "option {i} ({})", o.flag_when_off);
+            let want_win_only = matches!(i, 2 | 3);
+            assert_eq!(o.windows_only, want_win_only, "option {i} ({})", o.title);
         }
     }
 
     #[test]
-    fn render_collapsed_and_expanded_fit_80x24() {
+    fn render_all_tabs_fit_80x24() {
         let mut app = App::new();
         app.tgc_version = Some("1.28.2".to_string());
-        app.patch_state = PatchState::Unpatched;
-
-        let mut cv = Canvas::new(80, 24, true);
-        app.render(&mut cv);
-        assert!(app.hits.iter().any(|h| h.target == Focus::Patch));
-        assert!(app.hits.iter().any(|h| h.target == Focus::ToggleAdv));
-        for h in &app.hits {
-            assert!(h.x + h.w <= 80 && h.y + h.h <= 24);
+        app.patch_state = PatchState::Patched;
+        let mut cv = Canvas::new(80, 24, false);
+        for tab in ALL_TABS {
+            app.switch_tab(tab);
+            app.render(&mut cv);
+            for h in &app.hits {
+                assert!(h.x + h.w <= 80 && h.y + h.h <= 24);
+            }
         }
-
-        app.expanded = true;
-        app.focus = Focus::Opt(2);
-        app.render(&mut cv);
-        for i in 0..OPTS.len() {
-            assert!(app.hits.iter().any(|h| h.target == Focus::Opt(i)));
-        }
-        assert!(app.hits.iter().any(|h| h.target == Focus::AsarInput));
-        assert!(app.hits.iter().any(|h| h.target == Focus::StatusBtn));
-        for h in &app.hits {
-            assert!(h.x + h.w <= 80 && h.y + h.h <= 24);
-        }
-        assert!(app.log_box_rect.2 >= 60 && app.log_box_rect.3 >= 3);
-    }
-
-    #[test]
-    fn keyboard_nav_never_targets_invalid_opt() {
-        let mut app = App::new();
-        app.expanded = true;
-        let mut cv = Canvas::new(80, 24, true);
-
-        app.focus = Focus::Opt(7);
-        app.move_vertical(true);
-        assert!(matches!(app.focus, Focus::Opt(9)));
-        app.move_vertical(false);
-        assert!(matches!(app.focus, Focus::Opt(7)));
-        app.render(&mut cv);
-
-        app.focus = Focus::Opt(8);
-        app.move_horizontal(true);
-        assert!(matches!(app.focus, Focus::Opt(9)));
-        app.move_horizontal(false);
-        assert!(matches!(app.focus, Focus::Opt(8)));
-        app.move_vertical(true);
-        assert!(matches!(app.focus, Focus::AsarInput));
-        app.move_vertical(false);
-        assert!(matches!(app.focus, Focus::Opt(8)));
-        app.render(&mut cv);
     }
 
     #[test]
     fn wrap_and_truncate_handle_cyrillic() {
-        let wrapped = wrap_lines("Проверка переноса длинных русских строк без паники", 16);
-        assert!(wrapped.len() >= 3);
-        for line in wrapped {
-            assert!(line.chars().count() <= 16);
+        assert_eq!(truncate_chars("Привет мир", 6), "Приве…");
+        let lines = wrap_chars("один два три четыре пять", 10, 4);
+        assert!(lines.len() >= 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win16_contrast_never_collides() {
+        for (fg, bg) in [
+            (TEXT_PRIMARY, BG_WINDOW),
+            (TEXT_MUTED, BG_WINDOW),
+            (AMBER_TEXT, AMBER_FILL),
+            (STATUS_OK, BG_WINDOW),
+            (STATUS_ERR, BG_WINDOW),
+            (AMBER_FOCUS, BG_TAB_ACTIVE),
+        ] {
+            let a = term::win_attr(fg, bg, false);
+            assert_ne!(a & 0x0f, (a >> 4) & 0x0f);
         }
-        let trunc = truncate_chars("Очень длинная строка", 10);
-        assert_eq!(trunc.chars().count(), 10);
-        assert!(trunc.ends_with('…'));
-    }
-
-    #[test]
-    fn rgb_to_256_valid_range() {
-        assert_eq!(rgb_to_256(BG_WINDOW), 234); // #1c1c1c in xterm-256 grayscale ramp
-        assert!(rgb_to_256(AMBER_FILL) >= 16);
-    }
-
-    #[test]
-    fn canvas_diff_skips_identical_and_emits_only_changes() {
-        let mut cv = Canvas::new(10, 3, true);
-        cv.begin(BG_WINDOW);
-        cv.put(1, 1, TEXT_PRIMARY, BG_WINDOW, false, "OK");
-        assert!(cv.build_diff());
-        assert!(cv.buf.starts_with("\x1b[?2026h"));
-        assert!(cv.buf.ends_with("\x1b[?2026l"));
-        // Second identical frame emits nothing.
-        cv.begin(BG_WINDOW);
-        cv.put(1, 1, TEXT_PRIMARY, BG_WINDOW, false, "OK");
-        assert!(!cv.build_diff());
-        // Single changed char emits only that cell.
-        cv.begin(BG_WINDOW);
-        cv.put(1, 1, TEXT_PRIMARY, BG_WINDOW, false, "OX");
-        assert!(cv.build_diff());
-        assert!(cv.buf.contains("X"));
-        assert!(!cv.buf.contains("OK"));
     }
 }
