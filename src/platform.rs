@@ -149,7 +149,7 @@ pub fn cache_dir() -> Option<PathBuf> {
     user_data_dir().map(|d| d.join("SwfFastCache"))
 }
 
-pub fn apply_mms_cfg() {
+pub fn apply_mms_cfg(gc_tuning: bool, dev_drop: &[String], dev_set: &[String]) {
     let Some(path) = mms_cfg_path() else {
         return;
     };
@@ -165,9 +165,45 @@ pub fn apply_mms_cfg() {
             }
         }
     }
-    if fs::write(&path, MMS_CFG_CONTENT).is_ok() {
+    let eol = if cfg!(target_os = "windows") { "\r\n" } else { "\n" };
+    let mut content: String = if gc_tuning {
+        MMS_CFG_CONTENT.to_string()
+    } else {
+        // Stock Flash GC defaults: drop every `GCOption=` line.
+        MMS_CFG_CONTENT
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("GCOption="))
+            .collect()
+    };
+    // Dev: drop whole keys (Flash falls back to its built-in default for them).
+    if !dev_drop.is_empty() {
+        content = content
+            .split_inclusive('\n')
+            .filter(|l| {
+                let key = l.split('=').next().unwrap_or("").trim();
+                !dev_drop.iter().any(|d| d.eq_ignore_ascii_case(key))
+            })
+            .collect();
+    }
+    // Dev: add/override raw `Key=Value` lines. Non-GCOption keys replace an existing line.
+    for line in dev_set {
+        let key = line.split('=').next().unwrap_or("").trim().to_string();
+        if !key.eq_ignore_ascii_case("GCOption") {
+            content = content
+                .split_inclusive('\n')
+                .filter(|l| !l.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case(&key))
+                .collect();
+        }
+        content.push_str(line.trim());
+        content.push_str(eol);
+    }
+    if fs::write(&path, content).is_ok() {
+        let gc = if gc_tuning { "MMgc tuned" } else { "stock GC" };
+        if !dev_drop.is_empty() || !dev_set.is_empty() {
+            println!("[DEV] mms.cfg drop={dev_drop:?} set={dev_set:?}");
+        }
         println!(
-            "[OK] mms.cfg updated (AVM2 CacheSizeBindings=0, Metadata=0, MMgc tuned, Jitter=0, AS3Hardening=0, AS3OSR=4, Timeout=60)"
+            "[OK] mms.cfg updated (AVM2 CacheSizeBindings=0, Metadata=0, {gc}, Jitter=0, AS3Hardening=0, AS3OSR=4, Timeout=60)"
         );
     }
 }

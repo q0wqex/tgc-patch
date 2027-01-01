@@ -94,7 +94,7 @@ tgc-patch -cli -no-slim -no-dpi
 | `--no-vk-friends-token` | Отключить отдельный токен VK для друзей и соседей |
 | `--no-lite-drones` | Не облегчать `VipDrone.swf` (оставить полные анимации дронов) |
 | `--no-fix-swf-timers` | Отключить исправление утечек `setTimeout`, форк-бомб, очистку сцены `/swf/` и лимит кэша скелетов |
-| `--mute-notifs <LIST>` | *(опц.)* Скрыть выбранные категории уведомлений через запятую (`login,request_sent,invite_result,friend_help,gifts,shop,fortune_jackpot,events_created,vip,clan,social_status,mail_gifts,activities,fun_pranks,pets,rent,craft,fireworks,events_info,moderation,snowballs,misc`) |
+| `--mute-notifs <LIST>` | *(опц.)* Скрыть выбранные категории уведомлений через запятую (`login,request_sent,invite_result,friend_help,gifts,shop,fortune_jackpot,events_created,vip,clan,social_status,mail_gifts,activities,fun_pranks,pets,rent,craft,fireworks,events_info,moderation,snowballs,rate_limit,misc`) |
 | `--hide-info-notifs` | *(опц.)* Алиас: скрыть 12 безопасных категорий информационных уведомлений (не трогает джекпот, создание событий, кнопки, снежки и модерацию) |
 | `--editable-transfer` | *(опц.)* Разрешить ввод количества цифрами с клавиатуры при передаче ресурсов |
 | `--shortcut` | Создать ярлык прямого запуска Аватарии (`app=1`, без окна лаунчера) |

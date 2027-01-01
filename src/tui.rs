@@ -55,9 +55,17 @@ enum Tab {
     Misc,
     Notifs,
     System,
+    Dev,
 }
 
-const ALL_TABS: [Tab; 5] = [Tab::Main, Tab::Perf, Tab::Misc, Tab::Notifs, Tab::System];
+const ALL_TABS: [Tab; 6] = [
+    Tab::Main,
+    Tab::Perf,
+    Tab::Misc,
+    Tab::Notifs,
+    Tab::System,
+    Tab::Dev,
+];
 
 impl Tab {
     fn index(self) -> usize {
@@ -67,6 +75,7 @@ impl Tab {
             Tab::Misc => 2,
             Tab::Notifs => 3,
             Tab::System => 4,
+            Tab::Dev => 5,
         }
     }
 
@@ -77,6 +86,7 @@ impl Tab {
             Tab::Misc => "Разное",
             Tab::Notifs => "Увед.",
             Tab::System => "Сист.",
+            Tab::Dev => "Dev",
         }
     }
 }
@@ -102,7 +112,7 @@ impl OptSpec {
     }
 }
 
-const OPTS: [OptSpec; 33] = [
+const OPTS: [OptSpec; 59] = [
     // --- Tab 1: Основное (patcher-level) ---
     OptSpec {
         tab: Tab::Main,
@@ -201,6 +211,281 @@ const OPTS: [OptSpec; 33] = [
         recommended: true,
         windows_only: true,
         flag_when_off: "--no-auto-priority",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Тюнинг GC Flash",
+        desc: "GCOption в mms.cfg: -load, -loadCeiling, -gcwork. Выкл. — стандартный GC Flash.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--no-gc-tuning",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Безлимитные кеши AVM2",
+        desc: "CacheSizeBindings=0 и CacheSizeMetadata=0: кеши метаданных классов без лимита. Выкл. — дефолты Flash (32 и 1).",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=CacheSizeBindings,CacheSizeMetadata",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Встроенный AssetCache Flash выключен",
+        desc: "AssetCacheSize=0: отключает AssetCache Flash (кеш SWF делает наш SwfFastCache). Выкл. — кеш Flash включён.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=AssetCacheSize",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Ранний JIT OSR",
+        desc: "AS3OSR=4: on-stack-replacement включается раньше на горячих циклах интерфейса.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=AS3OSR",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "JIT без hardening",
+        desc: "AS3Hardening=0: убирает constant-blinding в JIT (быстрее). Выкл. — защита включена.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=AS3Hardening",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Полный FPS в фоне",
+        desc: "FullFramerateWhenInvisible=1: ENTER_FRAME и сокеты живут при Alt-Tab/сворачивании. Выкл. — Flash тормозит в фоне.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=FullFramerateWhenInvisible",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Таймаут скрипта 60 с",
+        desc: "ScriptStuckTimeout=60: нет ошибки #1502 на тяжёлых комнатах. Выкл. — 15 с по умолчанию.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=ScriptStuckTimeout",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Без jitter таймеров и событий",
+        desc: "TimerJitter/EventJitter=0: убирает 100 мкс джиттера (защита от Spectre). Выкл. — джиттер включён.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=TimerJitterMicroseconds,EventJitterMicroseconds",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Автообновление Flash выключено",
+        desc: "AutoUpdateDisable=1: Flash не проверяет обновления. Выкл. — проверка включена.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-mms-drop=AutoUpdateDisable",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Файл mms.cfg (настройки Flash)",
+        desc: "Патч пишет mms.cfg. Выкл. — файл не трогается совсем, все mms-пункты выше не действуют.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=mms",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "GPU высокой производительности (Windows)",
+        desc: "Ставит в реестре предпочтение дискретной видеокарты для игры.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=gpu-pref",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Флаги GPU/Chromium в main.js",
+        desc: "Весь блок Chromium-флагов (breakpad, logging, GPU-растеризация, zero-copy, occlusion, масштаб 1:1). Выкл. — блок не добавляется.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=gpu-switches",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Без краш-репортов и логов Chromium",
+        desc: "disable-breakpad и disable-logging: меньше диска и CPU.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=breakpad-logging",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "GPU-растеризация и zero-copy",
+        desc: "ignore-gpu-blacklist, gpu-rasterization, oop-rasterization, zero-copy.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=gpu-raster",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Отключён occlusion окна",
+        desc: "CalculateNativeWinOcclusion выключен: Windows не считает окно закрытым и не сбрасывает кадры.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=gpu-occlusion",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Кеш-движок v2 (SSD)",
+        desc: "Подмена reimplementProtocols(): кеш SWF/ZIP/аватаров на диске, HTTP/2, приоритет, дроны, фикс таймеров, VK-токен. Выкл. — всё это не работает.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=cache-v2",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Патч IPC: окно игры и лаунчер",
+        desc: "Окно игры без throttling, скрытие лаунчера, глушение FCM и логов IPC.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=ipc",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Патч updateHandler",
+        desc: "Отключает опрос обновлений раз в 6 минут.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=updater-js",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Патч BigBrother",
+        desc: "Отключает мёртвую телеметрию на 192.168.3.21.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=bigbrother",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Патч HttpService",
+        desc: "Buffer.concat за O(N) и обработка ошибок ответа.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=http-service",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Патч Logger",
+        desc: "Скрывает живые токены в system.log.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=logger",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Правка index.html",
+        desc: "Вырезает nomodule/ES5-скрипты из dist/index.html.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=index-html",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Заглушен TGC.log",
+        desc: "Flash не пишет console.log в рендерер на каждый вызов TGC.log().",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=renderer-log",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Локальный профиль игрока",
+        desc: "Свой профиль берётся локально без VK users.get при старте.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=renderer-selfprofile",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Dev,
+        title: "Кеш списка друзей (2 мин)",
+        desc: "Список друзей кешируется на 2 минуты.",
+        default_on: true,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "--dev-skip=renderer-friends",
         flag_when_on: "",
         notif_cat: "",
     },
@@ -458,6 +743,17 @@ const OPTS: [OptSpec; 33] = [
         flag_when_off: "",
         flag_when_on: "",
         notif_cat: "moderation",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Лимит запросов («Слишком часто»)",
+        desc: "Скрывает всплывающее окно ошибки «Вы слишком часто отправляете…» (серверный лимит не меняет).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "rate_limit",
     },
     OptSpec {
         tab: Tab::Notifs,
@@ -1662,7 +1958,12 @@ impl Hit {
 struct App {
     enabled: [bool; OPTS.len()],
     tab: Tab,
-    scroll: [usize; 5],
+    scroll: [usize; 6],
+    dev_unlocked: bool,
+    /// Options as recorded in the currently patched client (None: not patched / unknown).
+    applied: Option<[bool; OPTS.len()]>,
+    /// Load toggles from the patched client on the next status result.
+    sync_from_applied: bool,
     log_scroll: usize,
     asar: String,
     editing_asar: bool,
@@ -1679,6 +1980,31 @@ struct App {
     hits: Vec<Hit>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+}
+
+/// Rebuilds the toggle state from the CLI options recorded in a patched client.
+fn enabled_from_args(args: &[String]) -> [bool; OPTS.len()] {
+    let muted: Vec<&str> = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--mute-notifs="))
+        .flat_map(|s| s.split(','))
+        .collect();
+    let mut en = [false; OPTS.len()];
+    for (i, o) in OPTS.iter().enumerate() {
+        if !o.is_supported() {
+            continue;
+        }
+        en[i] = if !o.notif_cat.is_empty() {
+            muted.contains(&o.notif_cat)
+        } else if !o.flag_when_off.is_empty() && args.iter().any(|a| a == o.flag_when_off) {
+            false
+        } else if !o.flag_when_on.is_empty() && args.iter().any(|a| a == o.flag_when_on) {
+            true
+        } else {
+            o.default_on
+        };
+    }
+    en
 }
 
 fn tab_opt_indices(tab: Tab) -> Vec<usize> {
@@ -1713,7 +2039,10 @@ impl App {
         let mut app = Self {
             enabled,
             tab: Tab::Main,
-            scroll: [0; 5],
+            scroll: [0; 6],
+            dev_unlocked: false,
+            applied: None,
+            sync_from_applied: true,
             log_scroll: 0,
             asar: String::new(),
             editing_asar: false,
@@ -1733,6 +2062,30 @@ impl App {
         };
         app.start_status_check(true);
         app
+    }
+
+    fn visible_tabs(&self) -> &'static [Tab] {
+        if self.dev_unlocked {
+            &ALL_TABS[..]
+        } else {
+            &ALL_TABS[..5]
+        }
+    }
+
+    /// Hidden developer tab: toggled with the backtick / `ё` key.
+    fn toggle_dev(&mut self) {
+        self.dev_unlocked = !self.dev_unlocked;
+        if self.dev_unlocked {
+            self.feedback = Some((
+                "DEV-режим включён: вкладка 6 (` или ё — скрыть)".to_string(),
+                STATUS_OK,
+            ));
+        } else {
+            if self.tab == Tab::Dev {
+                self.switch_tab(Tab::Main);
+            }
+            self.feedback = Some(("DEV-режим выключен".to_string(), TEXT_MUTED));
+        }
     }
 
     fn reset_defaults(&mut self) {
@@ -1768,12 +2121,12 @@ impl App {
     fn recommended_counts(&self) -> (usize, usize) {
         let total = OPTS
             .iter()
-            .filter(|o| o.recommended && o.is_supported())
+            .filter(|o| o.recommended && o.is_supported() && o.tab != Tab::Dev)
             .count();
         let on = OPTS
             .iter()
             .enumerate()
-            .filter(|(i, o)| o.recommended && o.is_supported() && self.enabled[*i])
+            .filter(|(i, o)| o.recommended && o.is_supported() && o.tab != Tab::Dev && self.enabled[*i])
             .count();
         (on, total)
     }
@@ -1781,7 +2134,7 @@ impl App {
     fn optional_on_count(&self) -> usize {
         OPTS.iter()
             .enumerate()
-            .filter(|(i, o)| !o.recommended && o.is_supported() && self.enabled[*i])
+            .filter(|(i, o)| !o.recommended && o.is_supported() && o.tab != Tab::Dev && self.enabled[*i])
             .count()
     }
 
@@ -1895,11 +2248,19 @@ impl App {
         }
         let mut found_ver = None;
         let mut found_state = PatchState::Unknown;
+        let mut found_args: Option<Vec<String>> = None;
         for line in raw.lines() {
             if let Some(rest) = line.strip_prefix("TGC version:") {
                 let v = rest.trim();
                 if !v.is_empty() && v != "unknown" {
                     found_ver = Some(v.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix("Applied args:") {
+                let r = rest.trim();
+                if r == "(none)" {
+                    found_args = Some(Vec::new());
+                } else if !r.is_empty() && r != "unknown" {
+                    found_args = Some(r.split_whitespace().map(String::from).collect());
                 }
             } else if let Some(rest) = line.strip_prefix("Patch state:") {
                 let s = rest.trim().to_ascii_uppercase();
@@ -1914,6 +2275,16 @@ impl App {
         }
         self.tgc_version = found_ver;
         self.patch_state = found_state;
+        self.applied = match (&self.patch_state, found_args) {
+            (PatchState::Patched, Some(a)) => Some(enabled_from_args(&a)),
+            _ => None,
+        };
+        if self.sync_from_applied {
+            if let Some(a) = self.applied {
+                self.enabled = a;
+            }
+            self.sync_from_applied = false;
+        }
     }
 
     fn drain_messages(&mut self) -> bool {
@@ -1964,6 +2335,7 @@ impl App {
                             if ok { STATUS_OK } else { STATUS_ERR },
                         ));
                         if matches!(task.as_str(), "Патч" | "Откат") {
+                            self.sync_from_applied = true;
                             self.start_status_check(true);
                         }
                     }
@@ -2092,6 +2464,8 @@ impl App {
             Event::Char('3') => self.switch_tab(Tab::Misc),
             Event::Char('4') => self.switch_tab(Tab::Notifs),
             Event::Char('5') => self.switch_tab(Tab::System),
+            Event::Char('6') if self.dev_unlocked => self.switch_tab(Tab::Dev),
+            Event::Char('`') | Event::Char('~') | Event::Char('ё') | Event::Char('Ё') => self.toggle_dev(),
             Event::Char('u') | Event::Char('U') | Event::Char('г') | Event::Char('Г') => {
                 self.activate(Focus::UpdateBtn);
             }
@@ -2111,20 +2485,20 @@ impl App {
                 }
             }
             Event::Tab => {
-                let next = (self.tab.index() + 1) % ALL_TABS.len();
-                self.switch_tab(ALL_TABS[next]);
+                let next = (self.tab.index() + 1) % self.visible_tabs().len();
+                self.switch_tab(self.visible_tabs()[next]);
             }
             Event::BackTab => {
-                let prev = (self.tab.index() + ALL_TABS.len() - 1) % ALL_TABS.len();
-                self.switch_tab(ALL_TABS[prev]);
+                let prev = (self.tab.index() + self.visible_tabs().len() - 1) % self.visible_tabs().len();
+                self.switch_tab(self.visible_tabs()[prev]);
             }
             Event::Left => {
-                let prev = (self.tab.index() + ALL_TABS.len() - 1) % ALL_TABS.len();
-                self.switch_tab(ALL_TABS[prev]);
+                let prev = (self.tab.index() + self.visible_tabs().len() - 1) % self.visible_tabs().len();
+                self.switch_tab(self.visible_tabs()[prev]);
             }
             Event::Right => {
-                let next = (self.tab.index() + 1) % ALL_TABS.len();
-                self.switch_tab(ALL_TABS[next]);
+                let next = (self.tab.index() + 1) % self.visible_tabs().len();
+                self.switch_tab(self.visible_tabs()[next]);
             }
             Event::Up | Event::WheelUp => {
                 if self.running {
@@ -2269,8 +2643,9 @@ impl App {
             });
         } else {
             let msg = format!(
-                "tgc-patch v{} • реком.: {rec_on}/{rec_total} • опц.: {opt_on}",
-                env!("CARGO_PKG_VERSION")
+                "tgc-patch v{}{} • реком.: {rec_on}/{rec_total} • опц.: {opt_on}",
+                env!("CARGO_PKG_VERSION"),
+                if self.dev_unlocked { " DEV" } else { "" }
             );
             cv.put(ix, y, TEXT_DIM, BG_WINDOW, false, &truncate_chars(&msg, info_max));
         }
@@ -2308,7 +2683,7 @@ impl App {
 
         // --- Tab bar ---
         let mut tx = ix;
-        for (i, tab) in ALL_TABS.iter().enumerate() {
+        for (i, tab) in self.visible_tabs().iter().enumerate() {
             let active = self.tab == *tab;
             let label = if *tab == Tab::System {
                 format!(" {} {} ", i + 1, tab.label())
@@ -2455,6 +2830,8 @@ impl App {
             } else {
                 TEXT_DIM
             };
+            let changed = self.applied.is_some_and(|a| supported && a[opt_idx] != self.enabled[opt_idx]);
+            let (tag, tag_col) = if changed { ("изм.", STATUS_WARN) } else { (tag, tag_col) };
             cv.put(x, ry, AMBER_FOCUS, bg, focused, ptr);
             cv.put(x + 2, ry, mark_col, bg, on, mark);
             let tag_w = tag.chars().count() as u16;
@@ -2734,7 +3111,7 @@ mod tests {
         let app = App::new();
         let expected_rec = OPTS
             .iter()
-            .filter(|o| o.recommended && o.is_supported())
+            .filter(|o| o.recommended && o.is_supported() && o.tab != Tab::Dev)
             .count();
         assert_eq!(app.recommended_counts(), (expected_rec, expected_rec));
         assert_eq!(app.optional_on_count(), 0);
@@ -2749,7 +3126,7 @@ mod tests {
         }
         let expected_rec = OPTS
             .iter()
-            .filter(|o| o.recommended && o.is_supported())
+            .filter(|o| o.recommended && o.is_supported() && o.tab != Tab::Dev)
             .count();
         assert_eq!(app.recommended_counts(), (0, expected_rec));
         let mut expected = vec!["--cli"];

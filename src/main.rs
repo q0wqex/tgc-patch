@@ -41,6 +41,13 @@ fn print_help() {
     println!("  --no-close-tgc         Do not automatically close running Tortuga Game Club");
     println!("  --no-http2             Use HTTP/1.1 keep-alive instead of HTTP/2 multiplexing");
     println!("  --no-auto-priority     Disable automatic Flash / GPU process priority boost");
+    println!("  --no-gc-tuning         Do not write Flash GCOption lines to mms.cfg (stock GC)");
+    println!("  Developer (TUI: press ` or ё to open the Dev tab):");
+    println!("  --dev-skip=ID1,ID2     Skip patch stages (mms,gpu-pref,gpu-switches,cache-v2,ipc,updater-js,bigbrother,");
+    println!("                         http-service,logger,index-html,renderer-log,renderer-selfprofile,renderer-friends,");
+    println!("                         breakpad-logging,gpu-raster,gpu-occlusion)");
+    println!("  --dev-mms-drop=K1,K2   Omit these mms.cfg keys (e.g. CacheSizeBindings,CacheSizeMetadata,AS3OSR)");
+    println!("  --dev-mms-set=K=V      Add/override an mms.cfg line (repeatable), e.g. GCOption=-memlimit=1500");
     println!("  --no-hide-launcher     Keep launcher window visible during gameplay");
     println!("  --no-quiet-updater     Keep 6-minute background auto-updater polling");
     println!("  --no-dpi               Do not force device-scale-factor=1");
@@ -53,7 +60,7 @@ fn print_help() {
     println!("  --mute-notifs <LIST>   Comma-separated categories to mute (login,request_sent,invite_result,");
     println!("                         friend_help,gifts,shop,fortune_jackpot,events_created,vip,clan,");
     println!("                         social_status,mail_gifts,activities,fun_pranks,pets,rent,craft,");
-    println!("                         fireworks,events_info,moderation,snowballs,misc)");
+    println!("                         fireworks,events_info,moderation,snowballs,rate_limit,misc)");
     println!("  --editable-transfer    Allow typing numbers directly in resource transfer fields");
     println!();
     println!("LEGACY ALIASES:");
@@ -115,8 +122,23 @@ fn extract_js_array_items(src: &str, marker: &str) -> Vec<String> {
         .collect()
 }
 
-fn print_status(asar_path: &Path) {
-    let bak_path = asar_path.with_extension("asar.bak");
+/// CLI options of this run that describe the applied patch set (stored in main.js).
+fn recorded_args() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--asar" | "-asar" => {
+                it.next();
+            }
+            "--cli" | "-cli" | "--tui" | "-tui" | "--gui" | "-gui" | "--shortcut" | "-shortcut" => {}
+            _ => out.push(a),
+        }
+    }
+    out
+}
+
+fn print_status(asar_path: &Path) {    let bak_path = asar_path.with_extension("asar.bak");
     println!("=== tgc-patch v{VERSION} — Status ===");
     println!("app.asar: {}", asar_path.display());
     if let Ok(size) = fs::metadata(asar_path).map(|m| m.len()) {
@@ -141,6 +163,11 @@ fn print_status(asar_path: &Path) {
                 }
             );
             if patched {
+                match patcher::extract_applied_args(&main_js) {
+                    Some(a) if a.is_empty() => println!("Applied args: (none)"),
+                    Some(a) => println!("Applied args: {}", a.join(" ")),
+                    None => println!("Applied args: unknown"),
+                }
                 let h2 = main_js.contains("TURBO_USE_HTTP2 = true");
                 let prio = !cfg!(target_os = "macos") && main_js.contains("TURBO_AUTO_PRIO = true");
                 let dpi = !cfg!(target_os = "macos") && main_js.contains("force-device-scale-factor");
@@ -232,6 +259,10 @@ fn run() -> Result<(), String> {
     let mut keep_updater = false;
     let mut no_http2 = false;
     let mut no_auto_priority = false;
+    let mut no_gc_tuning = false;
+    let mut dev_mms_drop: Vec<String> = Vec::new();
+    let mut dev_mms_set: Vec<String> = Vec::new();
+    let mut dev_skip: Vec<String> = Vec::new();
     let mut no_lite_drones = false;
     let mut no_fix_swf_timers = false;
     let mut mute_notifs: BTreeSet<String> = BTreeSet::new();
@@ -279,6 +310,10 @@ fn run() -> Result<(), String> {
                 no_http2 = true;
                 patch_flag_seen = true;
             }
+            "no-gc-tuning" => {
+                no_gc_tuning = true;
+                patch_flag_seen = true;
+            }
             "no-auto-priority" => {
                 no_auto_priority = true;
                 patch_flag_seen = true;
@@ -303,6 +338,31 @@ fn run() -> Result<(), String> {
             }
             "no-hide-info-notifs" => {
                 mute_notifs.clear();
+                patch_flag_seen = true;
+            }
+                        s if s.starts_with("dev-skip=") => {
+                dev_skip.extend(
+                    s["dev-skip=".len()..]
+                        .split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty()),
+                );
+                patch_flag_seen = true;
+            }
+            s if s.starts_with("dev-mms-drop=") => {
+                dev_mms_drop.extend(
+                    s["dev-mms-drop=".len()..]
+                        .split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty()),
+                );
+                patch_flag_seen = true;
+            }
+            s if s.starts_with("dev-mms-set=") => {
+                let v = s["dev-mms-set=".len()..].trim();
+                if v.contains('=') {
+                    dev_mms_set.push(v.to_string());
+                }
                 patch_flag_seen = true;
             }
             s if s.starts_with("mute-notifs=") => {
@@ -464,6 +524,9 @@ fn run() -> Result<(), String> {
         if no_http2 {
             disabled.push("http2");
         }
+        if no_gc_tuning {
+            disabled.push("gc-tuning");
+        }
         if no_auto_priority && !cfg!(target_os = "macos") {
             disabled.push("auto-priority");
         }
@@ -550,6 +613,10 @@ fn run() -> Result<(), String> {
     let tgc_ver = read_tgc_version(&mut archive);
     println!("[INFO] Tortuga Game Club version: {tgc_ver}");
 
+    if !dev_skip.is_empty() {
+        println!("[DEV] skipping stages: {}", dev_skip.join(", "));
+    }
+    patcher::set_dev_skip(dev_skip.clone());
     let opts = PatchOptions {
         keep_dpi,
         keep_launcher,
@@ -568,7 +635,8 @@ fn run() -> Result<(), String> {
     // 1) Patch main.js
     let main_bytes = archive.read_file("main.js")?;
     let main_src = String::from_utf8_lossy(&main_bytes);
-    let patched_main = patcher::patch_main_js(&main_src, &opts)?;
+    let mut patched_main = patcher::patch_main_js(&main_src, &opts)?;
+    patched_main.push_str(&patcher::args_marker(&recorded_args()));
     overrides.push(("main.js".to_string(), patched_main.into_bytes()));
     println!(
         "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{}{}{} + {})",
@@ -721,8 +789,12 @@ fn run() -> Result<(), String> {
         fmt_mb(stats.header_json_bytes as u64)
     );
 
-    platform::apply_mms_cfg();
-    platform::apply_windows_gpu_pref(&asar_path);
+    if !patcher::dev_skip("mms") {
+        platform::apply_mms_cfg(!no_gc_tuning, &dev_mms_drop, &dev_mms_set);
+    }
+    if !patcher::dev_skip("gpu-pref") {
+        platform::apply_windows_gpu_pref(&asar_path);
+    }
     platform::resign_macos_bundle(&asar_path);
 
     if make_shortcut {

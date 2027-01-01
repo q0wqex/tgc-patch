@@ -20,6 +20,7 @@ pub const ALL_NOTIF_CATS: &[&str] = &[
     "events_info",
     "moderation",
     "snowballs",
+    "rate_limit",
     "misc",
 ];
 
@@ -61,6 +62,56 @@ const BB_MARKER: &str = "/* TGC_TURBO_PATCH_BB */";
 const HTTP_MARKER: &str = "/* TGC_TURBO_PATCH_HTTP */";
 const LOGGER_MARKER: &str = "/* TGC_TURBO_PATCH_LOGGER */";
 
+
+/// Dev-only: ids of patch stages to skip (`--dev-skip=id1,id2`). Empty in normal use.
+static DEV_SKIP: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+pub fn set_dev_skip(ids: Vec<String>) {
+    let _ = DEV_SKIP.set(ids);
+}
+
+pub fn dev_skip(id: &str) -> bool {
+    DEV_SKIP.get().is_some_and(|v| v.iter().any(|x| x == id))
+}
+
+/// Dev-only: drop individual Chromium switch lines from the injected GPU snippet.
+fn filter_gpu_snippet(snippet: &str) -> String {
+    const GROUPS: [(&str, &[&str]); 3] = [
+        ("breakpad-logging", &["disable-breakpad", "disable-logging"]),
+        (
+            "gpu-raster",
+            &[
+                "ignore-gpu-blacklist",
+                "enable-gpu-rasterization",
+                "enable-oop-rasterization",
+                "enable-zero-copy",
+            ],
+        ),
+        ("gpu-occlusion", &["'disable-features'"]),
+    ];
+    snippet
+        .split_inclusive('\n')
+        .filter(|line| {
+            !GROUPS
+                .iter()
+                .any(|(id, keys)| dev_skip(id) && keys.iter().any(|k| line.contains(k)))
+        })
+        .collect()
+}
+pub const ARGS_MARKER_START: &str = "/* TGC_TURBO_PATCH_ARGS:";
+
+/// Marker appended to patched main.js with the patch options that were used.
+pub fn args_marker(args: &[String]) -> String {
+    let joined = args.join(" ").replace("*/", "* /");
+    format!("\n{ARGS_MARKER_START}{joined} */\n")
+}
+
+/// Reads the patch options recorded in a patched main.js (`None` for patches without a marker).
+pub fn extract_applied_args(main_js: &str) -> Option<Vec<String>> {
+    let start = main_js.rfind(ARGS_MARKER_START)? + ARGS_MARKER_START.len();
+    let end = main_js[start..].find("*/")? + start;
+    Some(main_js[start..end].split_whitespace().map(String::from).collect())
+}
 pub fn is_patched_main_js(src: &str) -> bool {
     src.contains(PATCH_MARKER_PREFIX)
 }
@@ -69,7 +120,7 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
     let mut out = src.to_string();
 
     // 1) Inject verified Chromium 85 / Electron 10 GPU & performance switches right after ppapi-flash-version.
-    if !out.contains(GPU_MARKER) {
+    if !dev_skip("gpu-switches") && !out.contains(GPU_MARKER) {
         let anchor = "app.commandLine.appendSwitch('ppapi-flash-version', version);";
         let pos = out
             .find(anchor)
@@ -90,11 +141,11 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         let snippet = format!(
             "\n    {GPU_MARKER}\n    app.commandLine.appendSwitch('disable-breakpad');\n    app.commandLine.appendSwitch('disable-logging');\n    if (process.platform !== 'darwin') {{\n        app.commandLine.appendSwitch('ignore-gpu-blacklist');\n        app.commandLine.appendSwitch('enable-gpu-rasterization');\n        app.commandLine.appendSwitch('enable-oop-rasterization');\n        app.commandLine.appendSwitch('enable-zero-copy');\n        app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');{dpi_line}\n    }}"
         );
-        out.insert_str(insert_at, &snippet);
+        out.insert_str(insert_at, &filter_gpu_snippet(&snippet));
     }
 
     // 2) Replace reimplementProtocols() with Cache Engine v2 + optional auto-priority booster.
-    if !out.contains(PROTO_MARKER) {
+    if !dev_skip("cache-v2") && !out.contains(PROTO_MARKER) {
         let proto_anchor = "function reimplementProtocols()";
         let proto_pos = out
             .find(proto_anchor)
@@ -162,6 +213,9 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
 }
 
 pub fn patch_ipc_controller(src: &str, opts: &PatchOptions) -> (String, usize) {
+    if dev_skip("ipc") {
+        return (src.to_string(), 0);
+    }
     if src.contains(IPC_MARKER) {
         return (src.to_string(), 0);
     }
@@ -283,6 +337,9 @@ pub fn patch_ipc_controller(src: &str, opts: &PatchOptions) -> (String, usize) {
 }
 
 pub fn patch_update_handler(src: &str, opts: &PatchOptions) -> (String, bool) {
+    if dev_skip("updater-js") {
+        return (src.to_string(), false);
+    }
     if opts.keep_updater || src.contains(UPDATER_MARKER) {
         return (src.to_string(), false);
     }
@@ -314,6 +371,9 @@ pub fn patch_update_handler(src: &str, opts: &PatchOptions) -> (String, bool) {
 }
 
 pub fn patch_big_brother(src: &str) -> (String, bool) {
+    if dev_skip("bigbrother") {
+        return (src.to_string(), false);
+    }
     if src.contains(BB_MARKER) {
         return (src.to_string(), false);
     }
@@ -325,6 +385,9 @@ pub fn patch_big_brother(src: &str) -> (String, bool) {
 }
 
 pub fn patch_http_service(src: &str) -> (String, bool) {
+    if dev_skip("http-service") {
+        return (src.to_string(), false);
+    }
     if src.contains(HTTP_MARKER) {
         return (src.to_string(), false);
     }
@@ -336,6 +399,9 @@ pub fn patch_http_service(src: &str) -> (String, bool) {
 }
 
 pub fn patch_logger(src: &str) -> (String, bool) {
+    if dev_skip("logger") {
+        return (src.to_string(), false);
+    }
     if src.contains(LOGGER_MARKER) {
         return (src.to_string(), false);
     }
@@ -367,7 +433,7 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
 
     // 1) Silence low-level Flash TGC.log() calls (saves IPC + disk writes; keep warn/error).
     let log_es2015 = "logFromFlash(t,e){t<2?console.log(e):t<3?console.warn(e):console.error(e)}";
-    if out.contains(log_es2015) {
+    if !dev_skip("renderer-log") && out.contains(log_es2015) {
         out = out.replace(
             log_es2015,
             "logFromFlash(t,e){t<2?0:t<3?console.warn(e):console.error(e)}",
@@ -377,7 +443,7 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
 
     // 3) Avoid redundant blocking VK users.get HTTP call for the player's own profile at startup.
     let self_es2015 = "getUserProfiles(t){return this.ensureValidToken().then(()=>this.getUserProfilesData(t)).then(t=>this.parseUserProfiles(t))";
-    if out.contains(self_es2015) {
+    if !dev_skip("renderer-selfprofile") && out.contains(self_es2015) {
         out = out.replace(
             self_es2015,
             "getUserProfiles(t){if(t&&1===t.length){const e=this.createSelfProfile(t);if(e)return Promise.resolve([e])}return this.ensureValidToken().then(()=>this.getUserProfilesData(t)).then(t=>this.parseUserProfiles(t))",
@@ -385,7 +451,7 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
         stats.self_profile_cached = true;
     }
     let self_es5 = "key:\"getUserProfiles\",value:function(t){var e=this;return this.ensureValidToken().then((function(){return e.getUserProfilesData(t)})).then((function(t){return e.parseUserProfiles(t)}))";
-    if out.contains(self_es5) {
+    if !dev_skip("renderer-selfprofile") && out.contains(self_es5) {
         out = out.replace(
             self_es5,
             "key:\"getUserProfiles\",value:function(t){var e=this;if(t&&1===t.length){var n=this.createSelfProfile(t);if(n)return Promise.resolve([n])}return this.ensureValidToken().then((function(){return e.getUserProfilesData(t)})).then((function(t){return e.parseUserProfiles(t)}))",
@@ -411,7 +477,7 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
             .replace(old_bdate, new_bdate);
         stats.vk_friends_token = true;
         stats.friends_cached = true;
-    } else if out.contains(fr_es2015) {
+    } else if !dev_skip("renderer-friends") && out.contains(fr_es2015) {
         out = out.replace(
             fr_es2015,
             "getFriendProfiles(){if(this._tgcFr&&Date.now()-this._tgcFrTs<12e4)return Promise.resolve(this._tgcFr);return this.ensureValidToken().then(()=>this.getFriendProfilesData()).then(t=>{const e=this.parseUserProfiles(t.items);return this._tgcFr=e,this._tgcFrTs=Date.now(),e})}",
@@ -419,7 +485,7 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
         stats.friends_cached = true;
     }
     let fr_es5 = "key:\"getFriendProfiles\",value:function(){var t=this;return this.ensureValidToken().then((function(){return t.getFriendProfilesData()})).then((function(e){return t.parseUserProfiles(e.items)}))}";
-    if out.contains(fr_es5) {
+    if !dev_skip("renderer-friends") && out.contains(fr_es5) {
         out = out.replace(
             fr_es5,
             "key:\"getFriendProfiles\",value:function(){var t=this;if(this._tgcFr&&Date.now()-this._tgcFrTs<12e4)return Promise.resolve(this._tgcFr);return this.ensureValidToken().then((function(){return t.getFriendProfilesData()})).then((function(e){var n=t.parseUserProfiles(e.items);return t._tgcFr=n,t._tgcFrTs=Date.now(),n}))}",
@@ -432,6 +498,9 @@ pub fn patch_renderer_bundle(src: &str, opts: &PatchOptions) -> (String, Rendere
 
 /// Removes `<script ... nomodule ...></script>` tags pointing at pruned ES5 bundles in `--slim` mode.
 pub fn patch_index_html_slim(src: &str) -> (String, usize) {
+    if dev_skip("index-html") {
+        return (src.to_string(), 0);
+    }
     let mut out = String::with_capacity(src.len());
     let mut removed = 0usize;
     let mut cursor = 0usize;

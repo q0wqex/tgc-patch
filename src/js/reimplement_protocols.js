@@ -1862,6 +1862,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
     const muteFireworks = TURBO_MUTE_NOTIFS.has('fireworks');
     const muteEventsInfo = TURBO_MUTE_NOTIFS.has('events_info');
     const muteSnowballs = TURBO_MUTE_NOTIFS.has('snowballs');
+    const muteRateLimit = TURBO_MUTE_NOTIFS.has('rate_limit');
     const wantClassFilter =
         muteCraft || muteFireworks || muteEventsInfo || muteSnowballs ||
         TURBO_MUTE_NOTIFS.has('fortune_jackpot') ||
@@ -1875,7 +1876,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
         TURBO_MUTE_NOTIFS.has('pets') ||
         TURBO_MUTE_NOTIFS.has('misc');
     const wantQueueFilter = muteFriendHelp || muteInviteResult || wantClassFilter;
-    if (muteKeySet.size === 0 && !muteRequestSent && !wantQueueFilter) return null;
+    if (muteKeySet.size === 0 && !muteRequestSent && !muteRateLimit && !wantQueueFilter) return null;
     try {
         let p = 4;
         let r;
@@ -1902,6 +1903,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
         let strIconType = -1;
         let strCraftDone = -1;
         let strCraftCollect = -1;
+        let strTooFreq = -1;
         for (let i = 1; i < nStr; i++) {
             const sl = u30();
             const s = abc.toString('utf8', p, p + sl);
@@ -1914,6 +1916,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
             if (s === 'iconType') strIconType = i;
             if (s === 'craftNotificationDone') strCraftDone = i;
             if (s === 'craftNotificationCollect') strCraftCollect = i;
+            if (s === 'tooFrequentlyRequests') strTooFreq = i;
             if (muteKeySet.has(s)) targetStrIds.add(i);
             const fpCat = TURBO_NOTIF_CLASS_STR_MAP[s];
             if (fpCat && TURBO_MUTE_NOTIFS.has(fpCat)) fpStrIdToCat.set(i, fpCat);
@@ -2037,6 +2040,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
         const friendHelpCandidates = [];
         const resultPanelCandidates = [];
         const queuePanelCandidates = [];
+        const rateLimitCandidates = [];
         const craftPanelClassNames = new Set();
         const matchedClassNames = new Set();
         let notifyMn = -1;
@@ -2094,6 +2098,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
             let hasIconType = false;
             let hasCraftDone = false;
             let hasCraftCollect = false;
+            let hasTooFreq = false;
             let hasAnyEnqueue = false;
             for (let j = 0; j < ops.length; j++) {
                 const o = ops[j];
@@ -2102,6 +2107,7 @@ function turboPatchAbcHideInfoNotifs(abc) {
                     if (strFriendHelp >= 0 && o.arg1 === strFriendHelp) hasFriendHelp = true;
                     if (strCraftDone >= 0 && o.arg1 === strCraftDone) hasCraftDone = true;
                     if (strCraftCollect >= 0 && o.arg1 === strCraftCollect) hasCraftCollect = true;
+                    if (muteRateLimit && strTooFreq >= 0 && o.arg1 === strTooFreq) hasTooFreq = true;
                     if (wantClassFilter && fpStrIdToCat.has(o.arg1)) {
                         const cn = methodToClassName.get(methIdx);
                         if (cn) matchedClassNames.add(cn);
@@ -2112,6 +2118,9 @@ function turboPatchAbcHideInfoNotifs(abc) {
                 } else if (o.op === 0x66 && iconTypeMns.has(o.arg1)) {
                     hasIconType = true;
                 }
+            }
+            if (hasTooFreq) {
+                rateLimitCandidates.push({ codeStart: codeStart, ops: ops });
             }
             if (muteCraft && hasCraftDone && hasCraftCollect) {
                 const cn = methodToClassName.get(methIdx);
@@ -2261,6 +2270,25 @@ function turboPatchAbcHideInfoNotifs(abc) {
                                     break;
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+        // 6) Global rate-limit popup: "tooFrequentlyRequests" (uses Alert._-A1h(title, msg), not notifyMn)
+        if (muteRateLimit && strTooFreq >= 0) {
+            for (let i = 0; i < rateLimitCandidates.length; i++) {
+                const c = rateLimitCandidates[i];
+                const ops = c.ops;
+                for (let j = 0; j < ops.length; j++) {
+                    if (ops[j].op === 0x2c && ops[j].arg1 === strTooFreq) {
+                        const stopAt = Math.min(ops.length, j + 6);
+                        for (let k = j + 1; k < stopAt; k++) {
+                            if (ops[k].op === 0x4f && ops[k].arg2 === 2) {
+                                pushPopPatch(c.codeStart, ops[k], 3);
+                                break;
+                            }
+                            if (ops[k].op === 0x47 || ops[k].op === 0x48) break;
                         }
                     }
                 }
