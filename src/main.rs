@@ -49,9 +49,11 @@ fn print_help() {
     println!("  --no-fix-swf-timers    Disable SWF setTimeout leak, fork-bomb & avatar cache (100->6) fixes");
     println!();
     println!("OPTIONAL (disabled by default):");
-    println!("  --hide-info-notifs     Alias: hide all info-only notification categories");
+    println!("  --hide-info-notifs     Alias: hide info-only notification categories");
     println!("  --mute-notifs <LIST>   Comma-separated categories to mute (login,request_sent,invite_result,");
-    println!("                         friend_help,gifts,shop,pets,rent,misc)");
+    println!("                         friend_help,gifts,shop,fortune_jackpot,events_created,vip,clan,");
+    println!("                         social_status,mail_gifts,activities,fun_pranks,pets,rent,craft,");
+    println!("                         fireworks,events_info,moderation,snowballs,misc)");
     println!("  --editable-transfer    Allow typing numbers directly in resource transfer fields");
     println!();
     println!("LEGACY ALIASES:");
@@ -294,7 +296,7 @@ fn run() -> Result<(), String> {
                 patch_flag_seen = true;
             }
             "hide-info-notifs" => {
-                for cat in patcher::ALL_NOTIF_CATS {
+                for cat in patcher::INFO_ONLY_NOTIF_CATS {
                     mute_notifs.insert((*cat).to_string());
                 }
                 patch_flag_seen = true;

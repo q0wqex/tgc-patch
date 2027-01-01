@@ -50,30 +50,33 @@ const AMBER_TEXT: Rgb = Rgb(22, 18, 14);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Main,
     Perf,
-    Client,
+    Misc,
     Notifs,
     System,
 }
 
-const ALL_TABS: [Tab; 4] = [Tab::Perf, Tab::Client, Tab::Notifs, Tab::System];
+const ALL_TABS: [Tab; 5] = [Tab::Main, Tab::Perf, Tab::Misc, Tab::Notifs, Tab::System];
 
 impl Tab {
     fn index(self) -> usize {
         match self {
-            Tab::Perf => 0,
-            Tab::Client => 1,
-            Tab::Notifs => 2,
-            Tab::System => 3,
+            Tab::Main => 0,
+            Tab::Perf => 1,
+            Tab::Misc => 2,
+            Tab::Notifs => 3,
+            Tab::System => 4,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
+            Tab::Main => "Осн.",
             Tab::Perf => "Произв.",
-            Tab::Client => "Клиент",
-            Tab::Notifs => "Уведомления",
-            Tab::System => "Система",
+            Tab::Misc => "Разное",
+            Tab::Notifs => "Увед.",
+            Tab::System => "Сист.",
         }
     }
 }
@@ -99,12 +102,12 @@ impl OptSpec {
     }
 }
 
-const OPTS: [OptSpec; 20] = [
-    // --- Tab 1: Performance & Engine (all recommended) ---
+const OPTS: [OptSpec; 33] = [
+    // --- Tab 1: Основное (patcher-level) ---
     OptSpec {
-        tab: Tab::Perf,
-        title: "Облегчить архив (Slim)",
-        desc: "Вырезает неиспользуемые dev-пакеты и старые ES5-скрипты из app.asar (~207 → ~38 МБ). Ускоряет запуск.",
+        tab: Tab::Main,
+        title: "Облегчить клиент (Slim)",
+        desc: "Вырезает лишние dev-пакеты и старые скрипты из app.asar (~207 → ~38 МБ). Ускоряет запуск игры.",
         default_on: true,
         recommended: true,
         windows_only: false,
@@ -113,31 +116,20 @@ const OPTS: [OptSpec; 20] = [
         notif_cat: "",
     },
     OptSpec {
-        tab: Tab::Perf,
-        title: "HTTP/2 для ассетов",
-        desc: "Загружает ресурсы комнат и одежды по HTTP/2 в одном соединении (с автооткатом на HTTP/1.1).",
+        tab: Tab::Main,
+        title: "Фикс друзей VK",
+        desc: "Чинит загрузку друзей и соседей из VK: один раз запросит доп. вход, основной вход не трогает.",
         default_on: true,
         recommended: true,
         windows_only: false,
-        flag_when_off: "--no-http2",
+        flag_when_off: "--no-vk-friends-token",
         flag_when_on: "",
         notif_cat: "",
     },
     OptSpec {
-        tab: Tab::Perf,
-        title: "Авто-приоритет Flash и GPU",
-        desc: "Повышает приоритет процессов Flash (High) и GPU (AboveNormal). Удерживает игру на быстрых ядрах.",
-        default_on: true,
-        recommended: true,
-        windows_only: true,
-        flag_when_off: "--no-auto-priority",
-        flag_when_on: "",
-        notif_cat: "",
-    },
-    OptSpec {
-        tab: Tab::Perf,
-        title: "Масштаб интерфейса 1:1",
-        desc: "Задаёт force-device-scale-factor=1. Повышает FPS при масштабе Windows 125–200%. Отключите, если на 4K мелко.",
+        tab: Tab::Main,
+        title: "Масштаб 1:1 (высокий DPI)",
+        desc: "Повышает FPS при масштабе Windows 125–200%. Отключите, если интерфейс на 4K кажется мелким.",
         default_on: true,
         recommended: true,
         windows_only: true,
@@ -146,8 +138,31 @@ const OPTS: [OptSpec; 20] = [
         notif_cat: "",
     },
     OptSpec {
+        tab: Tab::Main,
+        title: "Без фоновых проверок (6 мин)",
+        desc: "Отключает опрос обновлений каждые 6 минут. Проверка при запуске остаётся — обновления приходят.",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-quiet-updater",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    OptSpec {
+        tab: Tab::Main,
+        title: "Закрывать игру перед патчем",
+        desc: "Если Tortuga Game Club запущен, патчер сам аккуратно закроет его, чтобы app.asar не был заблокирован.",
+        default_on: true,
+        recommended: true,
+        windows_only: false,
+        flag_when_off: "--no-close-tgc",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    // --- Tab 2: Производительность ---
+    OptSpec {
         tab: Tab::Perf,
-        title: "Облегчить дронов (VipDrone)",
+        title: "Лёгкие дроны (VipDrone)",
         desc: "Упрощает VipDrone.swf (~4 → ~0.6 МБ): убирает blendMode=layer, замораживает циклы и включает cacheAsBitmap.",
         default_on: true,
         recommended: true,
@@ -158,7 +173,7 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Perf,
-        title: "Фикс утечек SWF и кэша",
+        title: "Фикс утечек и памяти SWF",
         desc: "Чинит утечки setTimeout и форк-бомбы в SWF, чистит сцену /swf/ и ограничивает кэш скелетов (100 → 6).",
         default_on: true,
         recommended: true,
@@ -167,22 +182,33 @@ const OPTS: [OptSpec; 20] = [
         flag_when_on: "",
         notif_cat: "",
     },
-    // --- Tab 2: Client & QoL ---
     OptSpec {
-        tab: Tab::Client,
-        title: "Закрывать игру перед патчем",
-        desc: "Если Tortuga Game Club запущен, патчер сам аккуратно закроет его, чтобы app.asar не был заблокирован.",
+        tab: Tab::Perf,
+        title: "HTTP/2 для загрузки",
+        desc: "Загружает ресурсы комнат и одежды по HTTP/2 в одном соединении (с автооткатом на HTTP/1.1).",
         default_on: true,
         recommended: true,
         windows_only: false,
-        flag_when_off: "--no-close-tgc",
+        flag_when_off: "--no-http2",
         flag_when_on: "",
         notif_cat: "",
     },
     OptSpec {
-        tab: Tab::Client,
+        tab: Tab::Perf,
+        title: "Приоритет Flash и GPU",
+        desc: "Повышает приоритет процессов Flash (High) и GPU (AboveNormal). Удерживает игру на быстрых ядрах.",
+        default_on: true,
+        recommended: true,
+        windows_only: true,
+        flag_when_off: "--no-auto-priority",
+        flag_when_on: "",
+        notif_cat: "",
+    },
+    // --- Tab 3: Разное ---
+    OptSpec {
+        tab: Tab::Misc,
         title: "Скрывать лаунчер в игре",
-        desc: "Прячет окно лаунчера во время игры, убирая анимацию баннеров и лишнюю нагрузку. При выходе окно возвращается.",
+        desc: "Прячет окно лаунчера во время игры, убирая анимацию баннеров и лишнюю нагрузку. При выходе вернётся.",
         default_on: true,
         recommended: true,
         windows_only: false,
@@ -191,31 +217,9 @@ const OPTS: [OptSpec; 20] = [
         notif_cat: "",
     },
     OptSpec {
-        tab: Tab::Client,
-        title: "Без фоновых проверок (6 мин)",
-        desc: "Отключает только опрос обновлений каждые 6 минут. Проверка при запуске остаётся — обновления приходят.",
-        default_on: true,
-        recommended: true,
-        windows_only: false,
-        flag_when_off: "--no-quiet-updater",
-        flag_when_on: "",
-        notif_cat: "",
-    },
-    OptSpec {
-        tab: Tab::Client,
-        title: "Фикс друзей VK (отд. токен)",
-        desc: "Чинит загрузку друзей и соседей из VK: один раз запросит доп. вход (friends.get), основной вход не трогает.",
-        default_on: true,
-        recommended: true,
-        windows_only: false,
-        flag_when_off: "--no-vk-friends-token",
-        flag_when_on: "",
-        notif_cat: "",
-    },
-    OptSpec {
-        tab: Tab::Client,
-        title: "Ввод цифр при передаче ресурсов",
-        desc: "Делает поле количества при передаче ресурсов редактируемым: можно вводить число с клавиатуры вместо кликов.",
+        tab: Tab::Misc,
+        title: "Ввод цифр при передаче",
+        desc: "Делает поле количества при передаче ресурсов редактируемым: можно печатать число с клавиатуры.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -223,11 +227,11 @@ const OPTS: [OptSpec; 20] = [
         flag_when_on: "--editable-transfer",
         notif_cat: "",
     },
-    // --- Tab 3: Notifications (granular, all OFF by default) ---
+    // --- Tab 4: Уведомления (22 категории, по умолчанию все показываются) ---
     OptSpec {
         tab: Tab::Notifs,
-        title: "Вход друзей в игру",
-        desc: "Скрывает уведомления buddyOnlineTitle / buddyOnlineMessage, когда друг заходит в игру.",
+        title: "Вход друзей",
+        desc: "Скрывает уведомления, когда друг заходит в игру.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -237,8 +241,8 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Notifs,
-        title: "«Запрос отправлен» (27 действий)",
-        desc: "Скрывает «получит твой запрос через мгновение» (обмен, поцелуй, объятия, дружба, клан, гольф, боулинг…).",
+        title: "Запрос отправлен",
+        desc: "Скрывает «получит твой запрос через мгновение» (обмен, поцелуй, объятия, клан, игры…).",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -249,7 +253,7 @@ const OPTS: [OptSpec; 20] = [
     OptSpec {
         tab: Tab::Notifs,
         title: "Ответы на приглашения",
-        desc: "Скрывает информационные уведомления о принятии/отклонении приглашения (например, чаепитие NY27).",
+        desc: "Скрывает уведомления о принятии или отклонении приглашения.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -260,7 +264,7 @@ const OPTS: [OptSpec; 20] = [
     OptSpec {
         tab: Tab::Notifs,
         title: "Помощь другу (запрос)",
-        desc: "Скрывает уведомление friendHelpRequestSendedMessage после отправки запроса на помощь другу.",
+        desc: "Скрывает подтверждение после отправки запроса помощи другу.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -270,8 +274,8 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Notifs,
-        title: "Подарки",
-        desc: "Скрывает уведомления «подарок отправлен» (makeGift*, makeOfflineGift*) и «забери подарок» (takeGift*).",
+        title: "Подарки (отпр. / забрать)",
+        desc: "Скрывает уведомления «подарок отправлен» и «забери подарок».",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -281,8 +285,8 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Notifs,
-        title: "Покупки и спецпредложения",
-        desc: "Скрывает уведомления buyCompleteMessage и specialOfferBuyMessage после покупки.",
+        title: "Покупки в магазине",
+        desc: "Скрывает уведомления после покупки товаров и спецпредложений.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -292,8 +296,107 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Notifs,
+        title: "Колесо фортуны (джекпот)",
+        desc: "Скрывает уведомления о том, что кто-то выиграл джекпот (с кнопкой игры).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "fortune_jackpot",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Создание событий (город/клан)",
+        desc: "Скрывает уведомления о новых событиях в городе и клане (с кнопкой перехода).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "events_created",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "VIP и дроны",
+        desc: "Скрывает уведомления о покупке/подарке VIP, новом уровне VIP и новом дроне (с кнопками).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "vip",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Клан (заявки / уведомления)",
+        desc: "Скрывает клановые уведомления и всплывающие панели клана (с кнопками).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "clan",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Отношения, достижения, рейтинги",
+        desc: "Скрывает уведомления о новых отношениях, достижениях, репутации и топах (с кнопками).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "social_status",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Входящие подарки, письма, переводы",
+        desc: "Скрывает входящие подарки, открытки, бутылки, письма, запросы и переводы предметов (с кнопками).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "mail_gifts",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Работы, локации, мини-игры",
+        desc: "Скрывает приглашения на работу, каток, горнолыжку, мини-игры, кафе и 3D-принтер (с кнопками).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "activities",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Розыгрыши, торты, краски, чары",
+        desc: "Скрывает уведомления о тортах, красках, мороженом, розыгрышах и чарах (с кнопками).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "fun_pranks",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Снежки (с ответом)",
+        desc: "Скрывает уведомления «в тебя попали снежком» с кнопкой ответа.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "snowballs",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
         title: "Питомцы",
-        desc: "Скрывает уведомления о новом питомце (newPetCongratulations) и удалении питомца (removePet*).",
+        desc: "Скрывает уведомления о новом, удалённом, путешествующем питомце и просьбах помощи.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -303,7 +406,7 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Notifs,
-        title: "Аренда (каток / сноуборд)",
+        title: "Аренда (каток, сноуборд)",
         desc: "Скрывает уведомления об аренде инвентаря на катке, хоккее и сноуборде.",
         default_on: false,
         recommended: false,
@@ -314,8 +417,52 @@ const OPTS: [OptSpec; 20] = [
     },
     OptSpec {
         tab: Tab::Notifs,
-        title: "Прочие пустышки",
-        desc: "Скрывает рекламу мобильного, сохранение внешности, чат-декор, перенос предметов, ДР/бутылку, крафт-запрос и трофеи FD.",
+        title: "Мастерская",
+        desc: "Скрывает баннеры «готово / собрать» и «просьба отправлена» (мастерская работает).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "craft",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Салюты",
+        desc: "Скрывает уведомления о взрывах фейерверков и массовых запусках.",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "fireworks",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Сезонные ивенты",
+        desc: "Скрывает сезонные карточки ивентов (покупки, награды, секреты, угощения, панели).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "events_info",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Жалобы, тикеты и модерация",
+        desc: "Скрывает подтверждения жалоб, тикетов, почты и действий модератора (бан/разбан).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "",
+        notif_cat: "moderation",
+    },
+    OptSpec {
+        tab: Tab::Notifs,
+        title: "Прочее (реклама, трофеи)",
+        desc: "Скрывает рекламу мобильного, внешность, чат-декор, ДР/бутылку, отмену свадьбы и трофеи FD.",
         default_on: false,
         recommended: false,
         windows_only: false,
@@ -1515,7 +1662,7 @@ impl Hit {
 struct App {
     enabled: [bool; OPTS.len()],
     tab: Tab,
-    scroll: [usize; 4],
+    scroll: [usize; 5],
     log_scroll: usize,
     asar: String,
     editing_asar: bool,
@@ -1565,8 +1712,8 @@ impl App {
         let (tx, rx) = channel();
         let mut app = Self {
             enabled,
-            tab: Tab::Perf,
-            scroll: [0; 4],
+            tab: Tab::Main,
+            scroll: [0; 5],
             log_scroll: 0,
             asar: String::new(),
             editing_asar: false,
@@ -1602,11 +1749,20 @@ impl App {
             }
         }
         let msg = if value {
-            "отмечены все категории уведомлений"
+            "скрыты все категории уведомлений"
         } else {
-            "сняты все категории уведомлений"
+            "включены все категории уведомлений"
         };
         self.feedback = Some((msg.to_string(), TEXT_MUTED));
+    }
+
+    fn set_info_notifs(&mut self) {
+        for (i, opt) in OPTS.iter().enumerate() {
+            if opt.tab == Tab::Notifs && opt.is_supported() {
+                self.enabled[i] = crate::patcher::INFO_ONLY_NOTIF_CATS.contains(&opt.notif_cat);
+            }
+        }
+        self.feedback = Some(("скрыты инфо-уведомления".to_string(), TEXT_MUTED));
     }
 
     fn recommended_counts(&self) -> (usize, usize) {
@@ -1931,12 +2087,18 @@ impl App {
             Event::Char('q') | Event::Char('Q') | Event::Char('й') | Event::Char('Й') => {
                 return true
             }
-            Event::Char('1') => self.switch_tab(Tab::Perf),
-            Event::Char('2') => self.switch_tab(Tab::Client),
-            Event::Char('3') => self.switch_tab(Tab::Notifs),
-            Event::Char('4') => self.switch_tab(Tab::System),
+            Event::Char('1') => self.switch_tab(Tab::Main),
+            Event::Char('2') => self.switch_tab(Tab::Perf),
+            Event::Char('3') => self.switch_tab(Tab::Misc),
+            Event::Char('4') => self.switch_tab(Tab::Notifs),
+            Event::Char('5') => self.switch_tab(Tab::System),
             Event::Char('u') | Event::Char('U') | Event::Char('г') | Event::Char('Г') => {
                 self.activate(Focus::UpdateBtn);
+            }
+            Event::Char('i') | Event::Char('I') | Event::Char('ш') | Event::Char('Ш') => {
+                if self.tab == Tab::Notifs {
+                    self.set_info_notifs();
+                }
             }
             Event::Char('a') | Event::Char('A') | Event::Char('ф') | Event::Char('Ф') => {
                 if self.tab == Tab::Notifs {
@@ -2107,7 +2269,7 @@ impl App {
             });
         } else {
             let msg = format!(
-                "tgc-patch v{} • {rec_on}/{rec_total} рек. • {opt_on} опц.",
+                "tgc-patch v{} • реком.: {rec_on}/{rec_total} • опц.: {opt_on}",
                 env!("CARGO_PKG_VERSION")
             );
             cv.put(ix, y, TEXT_DIM, BG_WINDOW, false, &truncate_chars(&msg, info_max));
@@ -2208,11 +2370,11 @@ impl App {
         // --- Footer hints ---
         cv.hline(ix, footer_y.saturating_sub(1), iw, BORDER_SUBTLE, BG_WINDOW);
         let hint = if self.editing_asar {
-            "Введите путь к app.asar • Enter / Esc — завершить ввод"
+            "Введите путь к app.asar • Enter / Esc — завершить"
         } else if self.tab == Tab::Notifs {
-            "↑↓ выбор  Space вкл/выкл  a/n все/снять  1–4 вкладки  ⏎ патч  q выход"
+            "↑↓ выбор  Space скр/показ  i инфо  a все  n снять  1–5  ⏎ патч  q"
         } else {
-            "↑↓ выбор  Space вкл/выкл  1–4 вкладки  Tab след.  ⏎ патч  q выход"
+            "↑↓ выбор  Space вкл/выкл  1–5 вкладки  ⏎ патч  q выход"
         };
         cv.put(
             ix,
@@ -2256,26 +2418,31 @@ impl App {
             let ry = y + row as u16;
             let supported = spec.is_supported();
             let on = supported && self.enabled[opt_idx];
+            let is_notif = !spec.notif_cat.is_empty();
             let focused = self.focus == Focus::Opt(opt_idx);
             let bg = if focused { BG_OPT_FOCUS } else { BG_WINDOW };
             cv.fill(x, ry, w, bg);
             let ptr = if focused { "▸" } else { " " };
             let mark = if !supported {
-                "[-]"
+                "  —     "
+            } else if is_notif {
+                if on { "■ Скрыто" } else { "□ Показ " }
             } else if on {
-                "[✓]"
+                "■ Вкл   "
             } else {
-                "[ ]"
+                "□ Выкл  "
             };
             let mark_col = if !supported {
                 TEXT_DIM
             } else if on {
-                STATUS_OK
+                if is_notif { STATUS_WARN } else { STATUS_OK }
             } else {
                 TEXT_MUTED
             };
             let tag = if !supported {
-                "только Win"
+                "Win"
+            } else if is_notif {
+                ""
             } else if spec.recommended {
                 "реком."
             } else {
@@ -2284,14 +2451,14 @@ impl App {
             let tag_col = if !supported {
                 TEXT_DIM
             } else if spec.recommended {
-                STATUS_OK
+                TEXT_MUTED
             } else {
                 TEXT_DIM
             };
             cv.put(x, ry, AMBER_FOCUS, bg, focused, ptr);
             cv.put(x + 2, ry, mark_col, bg, on, mark);
             let tag_w = tag.chars().count() as u16;
-            let max_title = w.saturating_sub(7 + tag_w + 1) as usize;
+            let max_title = w.saturating_sub(11 + tag_w + if tag_w > 0 { 1 } else { 0 }) as usize;
             let title_col = if !supported {
                 TEXT_DIM
             } else if focused || on {
@@ -2300,14 +2467,14 @@ impl App {
                 TEXT_MUTED
             };
             cv.put(
-                x + 6,
+                x + 11,
                 ry,
                 title_col,
                 bg,
                 focused,
                 &truncate_chars(spec.title, max_title),
             );
-            if w > tag_w + 8 {
+            if tag_w > 0 && w > tag_w + 12 {
                 cv.put(x + w - tag_w, ry, tag_col, bg, false, tag);
             }
             self.hits.push(Hit {
@@ -2385,24 +2552,24 @@ impl App {
             bx += bw + 2;
         }
 
-        if h >= 6 {
+        if h >= 7 {
             let cats = self.selected_notif_cats();
             let notif_summary = if cats.is_empty() {
-                "отключено (все показываются)".to_string()
+                "нет (все показываются)".to_string()
             } else {
                 cats.join(", ")
             };
-            cv.put(
-                x,
-                y + 5,
-                TEXT_DIM,
-                BG_WINDOW,
-                false,
-                &truncate_chars(
-                    &format!("Скрываемые уведомления: {notif_summary}"),
-                    w as usize,
-                ),
+            let tip_lines = wrap_chars(
+                &format!("Скрытые уведомления: {notif_summary}"),
+                w as usize,
+                3,
             );
+            for (li, line) in tip_lines.iter().enumerate() {
+                if 5 + li >= h {
+                    break;
+                }
+                cv.put(x, y + 5 + li as u16, TEXT_DIM, BG_WINDOW, false, line);
+            }
         }
     }
 
@@ -2453,6 +2620,8 @@ impl App {
                 let s = &OPTS[i];
                 let state = if !s.is_supported() {
                     "только Windows"
+                } else if !s.notif_cat.is_empty() {
+                    if self.enabled[i] { "скрыто" } else { "показывается" }
                 } else if self.enabled[i] {
                     "включено"
                 } else {
@@ -2486,7 +2655,7 @@ impl App {
             ),
             _ => (
                 "Готово к патчу".to_string(),
-                "Переключайте вкладки цифрами 1–4 или ←/→. Включите нужные опции и нажмите Enter.",
+                "Переключайте вкладки 1–5 или ←/→. Включите нужные опции и нажмите Enter.",
             ),
         }
     }
@@ -2595,17 +2764,20 @@ mod tests {
     #[test]
     fn granular_notifs_and_editable_transfer_flags() {
         let mut app = App::new();
-        // Enable editable transfer (index 10)
-        app.enabled[10] = true;
-        // Enable login (11) and pets (17)
-        app.enabled[11] = true;
-        app.enabled[17] = true;
+        let et_idx = OPTS.iter().position(|o| o.flag_when_on == "--editable-transfer").unwrap();
+        let jp_idx = OPTS.iter().position(|o| o.notif_cat == "fortune_jackpot").unwrap();
+        let ev_idx = OPTS.iter().position(|o| o.notif_cat == "events_created").unwrap();
+        app.enabled[et_idx] = true;
+        app.enabled[jp_idx] = true;
+        app.enabled[ev_idx] = true;
         assert_eq!(
             app.patch_args(),
-            vec!["--cli", "--editable-transfer", "--mute-notifs=login,pets"]
+            vec!["--cli", "--editable-transfer", "--mute-notifs=fortune_jackpot,events_created"]
         );
         app.set_all_notifs(true);
-        assert_eq!(app.selected_notif_cats().len(), 9);
+        assert_eq!(app.selected_notif_cats().len(), crate::patcher::ALL_NOTIF_CATS.len());
+        app.set_info_notifs();
+        assert_eq!(app.selected_notif_cats().len(), crate::patcher::INFO_ONLY_NOTIF_CATS.len());
         app.set_all_notifs(false);
         assert_eq!(app.selected_notif_cats().len(), 0);
     }
@@ -2613,9 +2785,22 @@ mod tests {
     #[test]
     fn windows_only_options_match_platform_flags() {
         for (i, o) in OPTS.iter().enumerate() {
-            let want_win_only = matches!(i, 2 | 3);
+            let want_win_only = o.flag_when_off == "--no-dpi" || o.flag_when_off == "--no-auto-priority";
             assert_eq!(o.windows_only, want_win_only, "option {i} ({})", o.title);
         }
+    }
+
+    #[test]
+    fn notif_cats_match_patcher_catalog() {
+        let tui_cats: Vec<&str> = OPTS
+            .iter()
+            .filter(|o| !o.notif_cat.is_empty())
+            .map(|o| o.notif_cat)
+            .collect();
+        for cat in crate::patcher::ALL_NOTIF_CATS {
+            assert!(tui_cats.contains(cat), "missing notif cat in TUI: {cat}");
+        }
+        assert_eq!(tui_cats.len(), crate::patcher::ALL_NOTIF_CATS.len());
     }
 
     #[test]

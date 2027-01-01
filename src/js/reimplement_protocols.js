@@ -1707,8 +1707,24 @@ const TURBO_NOTIF_CATEGORY_KEYS = {
     shop: ['buyCompleteMessage', 'specialOfferBuyMessage'],
     pets: ['newPetCongratulations', 'removePetNotificationMessage'],
     rent: ['iceRinkRentNotificationTitle', 'iceRinkHockeyRentNotificationTitle', 'snowboardRaceRentNotificationTitle'],
+    craft: ['craftFriendRequestCreated'],
+    fireworks: ['fireworkManyRequestTitle'],
+    moderation: [
+        'abuseSendComplete',
+        'eventComplainComplete',
+        'complaintSendSuccess',
+        'complaintSendFail',
+        'createTicketComplete',
+        'addTicketReplyComplete',
+        'cancelTicketComplete',
+        'mailLeaveMessageSuccess',
+        'moderatorBanComplete',
+        'moderatorBanRequestComplete',
+        'moderatorMessageComplete',
+        'Chat banned succesfully',
+        'Chat unbanned succesfully'
+    ],
     misc: [
-        'craftFriendRequestCreated',
         'weddingCancelledMessage',
         'senderBirthdayNotifyMessage',
         'senderWeddingBeachNotifyMessage',
@@ -1722,6 +1738,107 @@ const TURBO_NOTIF_CATEGORY_KEYS = {
         'fd25GiveTrophyMessage'
     ]
 };
+
+// Fingerprint constructed notification panel classes by stable UI/lang strings
+// so categorization survives SWF obfuscation changes across game updates.
+const TURBO_NOTIF_CLASS_STR_MAP = {
+    'JackpotNotificationBg@ui': 'fortune_jackpot',
+    'jackpotNotificationButtonText': 'fortune_jackpot',
+    'cityEventNotification': 'events_created',
+    'clanCreateEventNotification': 'events_created',
+    'buyVipNotification': 'vip',
+    'presentedVipNotification': 'vip',
+    'vipNewLevelNotificationMessage': 'vip',
+    'vipNotificationTitle': 'vip',
+    'NewVipDroneNotification': 'vip',
+    'ClanNotificationsCloseIcon': 'clan',
+    'newRelationsNotification': 'social_status',
+    'achievementNotification': 'social_status',
+    'ReputationNotificationSign@ui': 'social_status',
+    'joinTopUserRatingAvatarTitle': 'social_status',
+    'joinClanChallengeTopAvatarMessage': 'social_status',
+    'respectBattleNotificationTitle': 'social_status',
+    'viewMailMessage': 'mail_gifts',
+    'senderBirthdayMessage': 'mail_gifts',
+    'senderBottleMessage': 'mail_gifts',
+    'makeGiftRequestNotificationPanelTitle': 'mail_gifts',
+    'takeGiftWithSenderMessage': 'mail_gifts',
+    'resourcesPresentedFromMessage': 'mail_gifts',
+    'transferItemFromMessage': 'mail_gifts',
+    'transferCompleteNotificationTitle': 'mail_gifts',
+    'inventoryItemReceived': 'mail_gifts',
+    'NewWorkSession': 'activities',
+    'iceRinkLabel': 'activities',
+    'skiResortLocationTitle': 'activities',
+    'MeerkatHeadAsset@canyon': 'activities',
+    'cafeTipsNotificationTitle': 'activities',
+    'printer3dNotificationTitle': 'activities',
+    'mfTreeAddedNotificationTitle': 'activities',
+    'warningCakeTitle': 'fun_pranks',
+    'holyNotifyTitle': 'fun_pranks',
+    'paintBombTitle': 'fun_pranks',
+    'paintBombResultTitle': 'fun_pranks',
+    'enchantPlayerNotificationTitle': 'fun_pranks',
+    'useJokeHintMessage': 'fun_pranks',
+    'receiveIceCreamNotificationTitle': 'fun_pranks',
+    'lostTrophyNotificationTitle': 'fun_pranks',
+    'petNeedsHelpNotify': 'pets',
+    'cityPetTravelNotification': 'pets',
+    'greetNotificationTitle': 'events_info',
+    'fa25NewSecretTitle': 'events_info',
+    'mobileSelfieDoneTitle': 'misc'
+};
+
+const TURBO_EVENTS_INFO_SUFFIXES = [
+    'ShopItemNotification',
+    'BoughtNotification',
+    'BuyCandyNotification',
+    'BuySeedNotification',
+    'BuyItemNotification',
+    'BuyBoosterNotification',
+    'BuyFurnitureNotification',
+    'ReceivedNotification',
+    'GreetNotification',
+    'DailyBonusReceivedNotification',
+    'SecretFoundedNotification',
+    'BreakingNotification',
+    'GiveAwardNotification',
+    'BarbecueNotification',
+    'TreatCocktailNotification',
+    'TreatNotification',
+    'TreatPancakeNotification',
+    'TreatBarbecueNotification',
+    'DropPancakeNotification',
+    'CoalCollectedNotification',
+    'ParkGiftNotification',
+    'BonusPiastresNotification',
+    'CurseTargetNotification',
+    'KillEliteMonsterNotification',
+    'RecueFromCocktailNotification',
+    'RescueNotification',
+    'TrickAddedNotification',
+    'FirReceivingNotification',
+    'TinselNotification',
+    'CelebrateNotification',
+    'ScrollNotification',
+    'ShootingNotification',
+    'ReceiveBouquetNotification',
+    'EpaulettesResultNotification',
+    'FuelNotificationPanel',
+    'TrickNotificationPanel',
+    'GetCheatNotificationPanel',
+    'ConjureNotificationPanel',
+    'FD16NotificationPanel',
+    'FD24NotificationPanel',
+    'FD25NotificationPanel'
+];
+
+function turboMatchesEventInfoClass(name) {
+    for (let i = 0; i < TURBO_EVENTS_INFO_SUFFIXES.length; i++) {
+        if (name.endsWith(TURBO_EVENTS_INFO_SUFFIXES[i])) return true;
+    }
+    return false;
+}
 
 function turboBuildMuteNotifKeySet() {
     const keys = new Set();
@@ -1741,7 +1858,24 @@ function turboPatchAbcHideInfoNotifs(abc) {
     const muteRequestSent = TURBO_MUTE_NOTIFS.has('request_sent');
     const muteFriendHelp = TURBO_MUTE_NOTIFS.has('friend_help');
     const muteInviteResult = TURBO_MUTE_NOTIFS.has('invite_result');
-    if (muteKeySet.size === 0 && !muteRequestSent && !muteFriendHelp && !muteInviteResult) return null;
+    const muteCraft = TURBO_MUTE_NOTIFS.has('craft');
+    const muteFireworks = TURBO_MUTE_NOTIFS.has('fireworks');
+    const muteEventsInfo = TURBO_MUTE_NOTIFS.has('events_info');
+    const muteSnowballs = TURBO_MUTE_NOTIFS.has('snowballs');
+    const wantClassFilter =
+        muteCraft || muteFireworks || muteEventsInfo || muteSnowballs ||
+        TURBO_MUTE_NOTIFS.has('fortune_jackpot') ||
+        TURBO_MUTE_NOTIFS.has('events_created') ||
+        TURBO_MUTE_NOTIFS.has('vip') ||
+        TURBO_MUTE_NOTIFS.has('clan') ||
+        TURBO_MUTE_NOTIFS.has('social_status') ||
+        TURBO_MUTE_NOTIFS.has('mail_gifts') ||
+        TURBO_MUTE_NOTIFS.has('activities') ||
+        TURBO_MUTE_NOTIFS.has('fun_pranks') ||
+        TURBO_MUTE_NOTIFS.has('pets') ||
+        TURBO_MUTE_NOTIFS.has('misc');
+    const wantQueueFilter = muteFriendHelp || muteInviteResult || wantClassFilter;
+    if (muteKeySet.size === 0 && !muteRequestSent && !wantQueueFilter) return null;
     try {
         let p = 4;
         let r;
@@ -1758,22 +1892,31 @@ function turboPatchAbcHideInfoNotifs(abc) {
         const nDbl = u30();
         if (nDbl > 1) p += (nDbl - 1) * 8;
         const nStr = u30();
+        const strs = [''];
         const targetStrIds = new Set();
+        const fpStrIdToCat = new Map();
         let strBuddyTitle = -1;
         let strBuddyMsg = -1;
         let strFriendHelp = -1;
         let strUserConfirm = -1;
         let strIconType = -1;
+        let strCraftDone = -1;
+        let strCraftCollect = -1;
         for (let i = 1; i < nStr; i++) {
             const sl = u30();
             const s = abc.toString('utf8', p, p + sl);
             p += sl;
+            strs.push(s);
             if (s === 'buddyOnlineTitle') strBuddyTitle = i;
             if (s === 'buddyOnlineMessage') strBuddyMsg = i;
             if (s === 'friendHelpRequestSendedMessage') strFriendHelp = i;
             if (s === 'userConfirm') strUserConfirm = i;
             if (s === 'iconType') strIconType = i;
+            if (s === 'craftNotificationDone') strCraftDone = i;
+            if (s === 'craftNotificationCollect') strCraftCollect = i;
             if (muteKeySet.has(s)) targetStrIds.add(i);
+            const fpCat = TURBO_NOTIF_CLASS_STR_MAP[s];
+            if (fpCat && TURBO_MUTE_NOTIFS.has(fpCat)) fpStrIdToCat.set(i, fpCat);
         }
         if (strBuddyTitle < 0 || strBuddyMsg < 0) return null;
         const nNs = u30();
@@ -1828,16 +1971,54 @@ function turboPatchAbcHideInfoNotifs(abc) {
             const ic = u30();
             for (let j = 0; j < ic; j++) { u30(); u30(); }
         }
+        const methodToClassName = new Map();
+        const skipTraitsCapture = (ownerName) => {
+            const tc = u30();
+            for (let j = 0; j < tc; j++) {
+                u30();
+                const b = abc[p++];
+                const tk = b & 0x0f;
+                u30();
+                const idx = u30();
+                if (tk === 0 || tk === 6) {
+                    const vi = u30();
+                    if (vi !== 0) p += 1;
+                } else if (ownerName && (tk === 1 || tk === 2 || tk === 3)) {
+                    methodToClassName.set(idx, ownerName);
+                }
+                if (b & 0x40) {
+                    const mc = u30();
+                    for (let k = 0; k < mc; k++) u30();
+                }
+            }
+        };
+        const fireworkMns = new Set();
+        const eventInfoMns = new Set();
+        const snowballMns = new Set();
+        for (let i = 1; i < mnNames.length; i++) {
+            const nm = strs[mnNames[i]] || '';
+            if (!nm) continue;
+            if (nm === 'FireworkExplodeNotification') fireworkMns.add(i);
+            else if (nm.endsWith('SnowballNotification')) snowballMns.add(i);
+            else if (turboMatchesEventInfoClass(nm)) eventInfoMns.add(i);
+        }
         const nCls = u30();
         for (let i = 0; i < nCls; i++) {
-            u30(); u30();
+            const clsMnIdx = u30();
+            u30();
             const fl = abc[p++];
             if (fl & 0x08) u30();
             const ic = u30();
             for (let j = 0; j < ic; j++) u30();
-            u30();
-            p = turboSkipAbcTraits(abc, p);
-            if (p < 0) return null;
+            const iinit = u30();
+            const clsName = strs[mnNames[clsMnIdx]] || '';
+            if (wantClassFilter && clsName) {
+                methodToClassName.set(iinit, clsName);
+                skipTraitsCapture(clsName);
+            } else {
+                p = turboSkipAbcTraits(abc, p);
+                if (p < 0) return null;
+            }
         }
         for (let i = 0; i < nCls; i++) {
             u30();
@@ -1855,6 +2036,9 @@ function turboPatchAbcHideInfoNotifs(abc) {
         const confirmCandidates = [];
         const friendHelpCandidates = [];
         const resultPanelCandidates = [];
+        const queuePanelCandidates = [];
+        const craftPanelClassNames = new Set();
+        const matchedClassNames = new Set();
         let notifyMn = -1;
         let addNotifMn = -1;
         const iconTypeMns = new Set();
@@ -1862,7 +2046,8 @@ function turboPatchAbcHideInfoNotifs(abc) {
             if (strIconType >= 0 && mnNames[i] === strIconType) iconTypeMns.add(i);
         }
         for (let i = 0; i < nBody; i++) {
-            u30(); u30(); u30(); u30(); u30();
+            const methIdx = u30();
+            u30(); u30(); u30(); u30();
             const cl = u30();
             const codeStart = p;
             const code = abc.slice(codeStart, codeStart + cl);
@@ -1875,14 +2060,16 @@ function turboPatchAbcHideInfoNotifs(abc) {
             if (p < 0) return null;
 
             if (code.length < 3) continue;
-            if (code.indexOf(0x4f) < 0) continue;
+            const hasCallVoid = code.indexOf(0x4f) >= 0;
             const hasPushStr = code.indexOf(0x2c) >= 0;
             const hasGetProp = code.indexOf(0x66) >= 0;
-            if (!hasPushStr && !hasGetProp) continue;
+            const hasConstruct = code.indexOf(0x4a) >= 0;
+            if (!hasCallVoid && !hasPushStr) continue;
+            if (!hasPushStr && !hasGetProp && !hasConstruct) continue;
             const ops = turboWalkAbcOps(code);
             if (!ops) continue;
 
-            if (notifyMn < 0 && hasPushStr && code.length <= 200) {
+            if (notifyMn < 0 && hasPushStr && hasCallVoid && code.length <= 200) {
                 let hasT = false;
                 let hasM = false;
                 for (let j = 0; j < ops.length; j++) {
@@ -1905,16 +2092,30 @@ function turboPatchAbcHideInfoNotifs(abc) {
             let hasFriendHelp = false;
             let hasUserConfirm = false;
             let hasIconType = false;
+            let hasCraftDone = false;
+            let hasCraftCollect = false;
+            let hasAnyEnqueue = false;
             for (let j = 0; j < ops.length; j++) {
                 const o = ops[j];
                 if (o.op === 0x2c) {
                     if (targetStrIds.has(o.arg1)) hasTargetStr = true;
                     if (strFriendHelp >= 0 && o.arg1 === strFriendHelp) hasFriendHelp = true;
-                } else if (o.op === 0x4f && o.arg2 === 3 && userConfirmMns.has(o.arg1)) {
-                    hasUserConfirm = true;
+                    if (strCraftDone >= 0 && o.arg1 === strCraftDone) hasCraftDone = true;
+                    if (strCraftCollect >= 0 && o.arg1 === strCraftCollect) hasCraftCollect = true;
+                    if (wantClassFilter && fpStrIdToCat.has(o.arg1)) {
+                        const cn = methodToClassName.get(methIdx);
+                        if (cn) matchedClassNames.add(cn);
+                    }
+                } else if (o.op === 0x4f) {
+                    if (o.arg2 === 3 && userConfirmMns.has(o.arg1)) hasUserConfirm = true;
+                    if (o.arg2 === 1) hasAnyEnqueue = true;
                 } else if (o.op === 0x66 && iconTypeMns.has(o.arg1)) {
                     hasIconType = true;
                 }
+            }
+            if (muteCraft && hasCraftDone && hasCraftCollect) {
+                const cn = methodToClassName.get(methIdx);
+                if (cn) craftPanelClassNames.add(cn);
             }
             if (hasTargetStr) {
                 candidates.push({ codeStart: codeStart, ops: ops });
@@ -1941,16 +2142,23 @@ function turboPatchAbcHideInfoNotifs(abc) {
             if (hasIconType && code.length <= 320) {
                 resultPanelCandidates.push({ codeStart: codeStart, ops: ops });
             }
+            if (wantClassFilter && hasAnyEnqueue && hasConstruct) {
+                queuePanelCandidates.push({ codeStart: codeStart, ops: ops });
+            }
         }
         if (notifyMn < 0) return null;
 
         const patches = [];
+        const patchedOffs = new Set();
         const pushPopPatch = (codeStart, o, pops) => {
+            const absOff = codeStart + o.pos;
+            if (patchedOffs.has(absOff)) return;
             const len = o.end - o.pos;
             if (len < pops) return;
             const repl = new Array(len).fill(0x02);
             for (let k = 0; k < pops; k++) repl[k] = 0x29;
-            patches.push({ absOff: codeStart + o.pos, bytes: repl });
+            patchedOffs.add(absOff);
+            patches.push({ absOff: absOff, bytes: repl });
         };
 
         // 1) Info-only string-keyed calls to notifyMn(title, message)
@@ -2019,6 +2227,40 @@ function turboPatchAbcHideInfoNotifs(abc) {
                             ops[j + 1].op === 0x47
                         ) {
                             pushPopPatch(c.codeStart, ops[j], 2);
+                        }
+                    }
+                }
+            }
+            // 5) Constructed panel classes routed through addNotifMn (_-3kT).
+            if (wantClassFilter) {
+                const matchedClassMns = new Set();
+                if (craftPanelClassNames.size > 0 || matchedClassNames.size > 0) {
+                    for (let i = 1; i < mnNames.length; i++) {
+                        const nm = strs[mnNames[i]] || '';
+                        if ((muteCraft && craftPanelClassNames.has(nm)) || matchedClassNames.has(nm)) {
+                            matchedClassMns.add(i);
+                        }
+                    }
+                }
+                for (let i = 0; i < queuePanelCandidates.length; i++) {
+                    const c = queuePanelCandidates[i];
+                    const ops = c.ops;
+                    for (let j = 0; j < ops.length; j++) {
+                        const o = ops[j];
+                        if (o.op === 0x4f && o.arg1 === addNotifMn && o.arg2 === 1) {
+                            const stopAt = Math.max(-1, j - 12);
+                            for (let k = j - 1; k > stopAt; k--) {
+                                if (ops[k].op === 0x4a) {
+                                    const cm = ops[k].arg1;
+                                    const match =
+                                        matchedClassMns.has(cm) ||
+                                        (muteFireworks && fireworkMns.has(cm)) ||
+                                        (muteEventsInfo && eventInfoMns.has(cm)) ||
+                                        (muteSnowballs && snowballMns.has(cm));
+                                    if (match) pushPopPatch(c.codeStart, o, 2);
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
