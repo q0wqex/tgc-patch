@@ -66,8 +66,10 @@ struct OptSpec {
     title: &'static str,
     desc: &'static str,
     default_on: bool,
-    /// CLI flag emitted when the option is turned OFF.
+    /// CLI flag emitted when the option is turned OFF (for `default_on: true`).
     flag_when_off: &'static str,
+    /// CLI flag emitted when the option is turned ON (for `default_on: false`).
+    flag_when_on: &'static str,
     recommended: bool,
     windows_only: bool,
 }
@@ -78,12 +80,13 @@ impl OptSpec {
     }
 }
 
-const OPTS: [OptSpec; 10] = [
+const OPTS: [OptSpec; 11] = [
     OptSpec {
         title: "Облегчить архив (Slim)",
         desc: "Вырезает неиспользуемые dev-пакеты и старые ES5-скрипты из app.asar (~217 → ~50 МБ). Ускоряет запуск.",
         default_on: true,
         flag_when_off: "--no-slim",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -92,6 +95,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Если Tortuga Game Club запущен, патчер сам аккуратно закроет его, чтобы app.asar не был заблокирован.",
         default_on: true,
         flag_when_off: "--no-close-tgc",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -100,6 +104,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Загружает ресурсы комнат и одежды по HTTP/2 в одном соединении (с автооткатом на HTTP/1.1). Быстрее загрузка.",
         default_on: true,
         flag_when_off: "--no-http2",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -108,6 +113,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Повышает приоритет процессов Flash (High) и GPU (AboveNormal). Удерживает игру на быстрых ядрах процессора.",
         default_on: true,
         flag_when_off: "--no-auto-priority",
+        flag_when_on: "",
         recommended: true,
         windows_only: true,
     },
@@ -116,6 +122,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Прячет окно лаунчера во время игры, убирая анимацию баннеров и лишнюю нагрузку. При выходе окно возвращается.",
         default_on: true,
         flag_when_off: "--no-hide-launcher",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -124,6 +131,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Отключает только опрос обновлений каждые 6 минут. Проверка при запуске остаётся — обновления будут приходить.",
         default_on: true,
         flag_when_off: "--no-quiet-updater",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -132,6 +140,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Задаёт force-device-scale-factor=1. Повышает FPS при масштабе Windows 125–200%. Отключите, если на 4K мелко.",
         default_on: true,
         flag_when_off: "--no-dpi",
+        flag_when_on: "",
         recommended: true,
         windows_only: true,
     },
@@ -140,6 +149,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Чинит загрузку друзей и соседей из VK: один раз запросит доп. вход (friends.get), основной вход не трогает.",
         default_on: true,
         flag_when_off: "--no-vk-friends-token",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -148,6 +158,7 @@ const OPTS: [OptSpec; 10] = [
         desc: "Упрощает VipDrone.swf (4 МБ → 0.6 МБ): убирает blendMode=layer, замораживает циклы анимаций и включает cacheAsBitmap.",
         default_on: true,
         flag_when_off: "--no-lite-drones",
+        flag_when_on: "",
         recommended: true,
         windows_only: false,
     },
@@ -156,7 +167,17 @@ const OPTS: [OptSpec; 10] = [
         desc: "Чинит утечки setTimeout и форк-бомбы в SWF, вырезает лишние объекты со сцены библиотек /swf/ и ограничивает кэш скелетов (100 → 6).",
         default_on: true,
         flag_when_off: "--no-fix-swf-timers",
+        flag_when_on: "",
         recommended: true,
+        windows_only: false,
+    },
+    OptSpec {
+        title: "Скрыть пустые уведомления",
+        desc: "Отключает информационные пустышки без кнопок: вход друзей, «запрос на крафт создан», подарки/покупки, питомцы, аренда и т.п. Предупреждения, модерация и кнопки не затрагиваются.",
+        default_on: false,
+        flag_when_off: "",
+        flag_when_on: "--hide-info-notifs",
+        recommended: false,
         windows_only: false,
     },
 ];
@@ -1312,8 +1333,13 @@ impl App {
     fn patch_args(&self) -> Vec<String> {
         let mut args = vec!["--cli".to_string()];
         for (i, spec) in OPTS.iter().enumerate() {
-            if spec.is_supported() && !self.enabled[i] {
+            if !spec.is_supported() {
+                continue;
+            }
+            if !self.enabled[i] && !spec.flag_when_off.is_empty() {
                 args.push(spec.flag_when_off.to_string());
+            } else if self.enabled[i] && !spec.flag_when_on.is_empty() {
+                args.push(spec.flag_when_on.to_string());
             }
         }
         args
@@ -2068,6 +2094,10 @@ impl App {
         self.draw_opt_row(cv, inner_x + col_w + gap, y, col_w, 9);
         y += 1;
 
+        // Row 6: optional (default-off) info-only notifications filter (10)
+        self.draw_opt_row(cv, inner_x, y, inner_w, 10);
+        y += 1;
+
         // Human-readable explanation box for focused option
         let (desc_title, desc_body) = match self.focus {
             Focus::Opt(i) if i < OPTS.len() => (
@@ -2538,11 +2568,18 @@ mod tests {
         assert_eq!(app.recommended_counts(), (0, expected_rec));
         let mut expected = vec!["--cli"];
         for o in &OPTS {
-            if o.is_supported() {
+            if o.is_supported() && !o.flag_when_off.is_empty() {
                 expected.push(o.flag_when_off);
             }
         }
         assert_eq!(app.patch_args(), expected);
+    }
+
+    #[test]
+    fn enabling_optional_emits_opt_in_flag() {
+        let mut app = App::new();
+        app.enabled[10] = true;
+        assert_eq!(app.patch_args(), vec!["--cli", "--hide-info-notifs"]);
     }
 
     #[test]

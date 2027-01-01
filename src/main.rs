@@ -48,6 +48,9 @@ fn print_help() {
     println!("  --no-lite-drones       Keep full VipDrone.swf animations (disable lite drones)");
     println!("  --no-fix-swf-timers    Disable SWF setTimeout leak, fork-bomb & avatar cache (100->6) fixes");
     println!();
+    println!("OPTIONAL (disabled by default):");
+    println!("  --hide-info-notifs     Hide useless info-only notifications (friend login, craft sent, etc.)");
+    println!();
     println!("LEGACY ALIASES:");
     println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
     println!("  --no-wmode (no-op, transparent is default), --keep-launcher, --keep-updater");
@@ -120,6 +123,7 @@ fn print_status(asar_path: &Path) {
                 let dpi = !cfg!(target_os = "macos") && main_js.contains("force-device-scale-factor");
                 let lite_drones = main_js.contains("TURBO_LITE_DRONES = true");
                 let fix_swf_timers = main_js.contains("TURBO_FIX_SWF_TIMERS = true");
+                let hide_info_notifs = main_js.contains("TURBO_HIDE_INFO_NOTIFS = true");
                 let gpu_profile =
                     if cfg!(target_os = "macos") && main_js.contains("process.platform !== 'darwin'")
                     {
@@ -128,7 +132,7 @@ fn print_status(asar_path: &Path) {
                         "GPU-perf"
                     };
                 println!(
-                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones} | Fix SWF timers: {fix_swf_timers}"
+                    "  Profile: {gpu_profile} | HTTP/2: {h2} | Auto-priority: {prio} | Scale=1: {dpi} | Lite drones: {lite_drones} | Fix SWF timers: {fix_swf_timers} | Hide info notifs: {hide_info_notifs}"
                 );
             }
         }
@@ -200,6 +204,7 @@ fn run() -> Result<(), String> {
     let mut no_auto_priority = false;
     let mut no_lite_drones = false;
     let mut no_fix_swf_timers = false;
+    let mut hide_info_notifs = false;
     let mut patch_flag_seen = false;
     let mut i = 1;
     while i < args.len() {
@@ -257,6 +262,14 @@ fn run() -> Result<(), String> {
             }
             "no-fix-swf-timers" => {
                 no_fix_swf_timers = true;
+                patch_flag_seen = true;
+            }
+            "hide-info-notifs" => {
+                hide_info_notifs = true;
+                patch_flag_seen = true;
+            }
+            "no-hide-info-notifs" => {
+                hide_info_notifs = false;
                 patch_flag_seen = true;
             }
             // Legacy opt-in aliases (kept for backwards compatibility)
@@ -404,14 +417,22 @@ fn run() -> Result<(), String> {
         if no_fix_swf_timers {
             disabled.push("fix-swf-timers");
         }
+        let extra = if hide_info_notifs {
+            " + [hide-info-notifs]"
+        } else {
+            ""
+        };
         if disabled.is_empty() {
             if cfg!(target_os = "macos") {
-                println!("[INFO] Preset: recommended (all 8 macOS optimizations enabled)");
+                println!("[INFO] Preset: recommended (all 8 macOS optimizations enabled){extra}");
             } else {
-                println!("[INFO] Preset: recommended (all 10 optimizations enabled)");
+                println!("[INFO] Preset: recommended (all 10 optimizations enabled){extra}");
             }
         } else {
-            println!("[INFO] Preset: recommended minus [{}]", disabled.join(", "));
+            println!(
+                "[INFO] Preset: recommended minus [{}]{extra}",
+                disabled.join(", ")
+            );
         }
     }
 
@@ -462,6 +483,7 @@ fn run() -> Result<(), String> {
         vk_friends_token,
         no_lite_drones,
         no_fix_swf_timers,
+        hide_info_notifs,
     };
 
     let mut overrides: Vec<(String, Vec<u8>)> = Vec::new();
@@ -472,7 +494,7 @@ fn run() -> Result<(), String> {
     let patched_main = patcher::patch_main_js(&main_src, &opts)?;
     overrides.push(("main.js".to_string(), patched_main.into_bytes()));
     println!(
-        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{}{} + {})",
+        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{}{}{} + {})",
         if no_http2 { " + h1" } else { " + h2" },
         if no_auto_priority || cfg!(target_os = "macos") {
             ""
@@ -486,6 +508,7 @@ fn run() -> Result<(), String> {
         },
         if no_lite_drones { "" } else { " + lite-drones" },
         if no_fix_swf_timers { "" } else { " + fix-swf-timers" },
+        if hide_info_notifs { " + hide-info-notifs" } else { "" },
         if cfg!(target_os = "macos") {
             "Chromium85 macOS-safe flags"
         } else {

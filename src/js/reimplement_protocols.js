@@ -16,6 +16,7 @@ const TURBO_USE_HTTP2 = __TURBO_USE_HTTP2__;
 const TURBO_AUTO_PRIO = __TURBO_AUTO_PRIO__;
 const TURBO_LITE_DRONES = __TURBO_LITE_DRONES__;
 const TURBO_FIX_SWF_TIMERS = __TURBO_FIX_SWF_TIMERS__;
+const TURBO_HIDE_INFO_NOTIFS = __TURBO_HIDE_INFO_NOTIFS__;
 const TURBO_AVATAR_CACHE_LIMIT = 6;
 const TURBO_SWF_SANITIZE_VER = 2;
 const TURBO_VK_FRIENDS_TOKEN = __TURBO_VK_FRIENDS_TOKEN__;
@@ -64,6 +65,7 @@ const turboStats = {
     rootStripHits: 0,
     rootPlacesRemoved: 0,
     avatarCacheHits: 0,
+    notifsMuted: 0,
     errors: 0
 };
 let turboLastLoggedOps = 0;
@@ -104,6 +106,7 @@ function turboLogStats(tag) {
         ' rootStripHits=' + turboStats.rootStripHits +
         ' rootPlaces=' + turboStats.rootPlacesRemoved +
         ' avatarCacheHits=' + turboStats.avatarCacheHits +
+        ' notifsMuted=' + turboStats.notifsMuted +
         ' ramMem=' + (turboRamBytes / 1048576).toFixed(1) + 'MB' +
         ' errors=' + turboStats.errors
     );
@@ -720,7 +723,7 @@ function turboIsRootStripCandidate(entry) {
 }
 
 function turboIsAvatarCacheCandidate(entry) {
-    if (!TURBO_FIX_SWF_TIMERS || !turboZlib || !entry || !entry.rel) return false;
+    if ((!TURBO_FIX_SWF_TIMERS && !TURBO_HIDE_INFO_NOTIFS) || !turboZlib || !entry || !entry.rel) return false;
     const rel = entry.rel.toLowerCase();
     return rel.indexOf('/app/pnz-city_') >= 0 && rel.endsWith('.swf');
 }
@@ -1694,10 +1697,324 @@ function turboPatchAbcAvatarCache(abc, limit) {
     return { patches: patches, origLimit: origLimit, newLimit: limit, cinitPatched: cinitPatched };
 }
 
+const TURBO_HIDE_NOTIF_KEYS = new Set([
+    'buddyOnlineTitle', 'buddyOnlineMessage',
+    'craftFriendRequestCreated',
+    'weddingCancelledMessage',
+    'senderBirthdayNotifyMessage',
+    'senderWeddingBeachNotifyMessage',
+    'makeGiftNotificationMessage',
+    'makeOfflineGiftNotificationMessage',
+    'buyCompleteMessage',
+    'specialOfferBuyMessage',
+    'newPetCongratulations',
+    'removePetNotificationMessage',
+    'takeGiftMessage',
+    'chatDecorSaveModelMessage',
+    'transferGameItemsDescription',
+    'transferGameResourcesDescription',
+    'iceRinkRentNotificationTitle',
+    'iceRinkHockeyRentNotificationTitle',
+    'snowboardRaceRentNotificationTitle',
+    'mobileAdPublic',
+    'mobileSaveAppearanceMessage',
+    'fd16GiveTrophyMessage',
+    'fd24GiveTrophyMessage',
+    'fd25GiveTrophyMessage'
+]);
+
+function turboPatchAbcHideInfoNotifs(abc) {
+    if (!abc || abc.length < 32) return null;
+    if (abc.indexOf('buddyOnlineTitle') < 0 || abc.indexOf('buddyOnlineMessage') < 0) return null;
+    try {
+        let p = 4;
+        let r;
+        const u30 = () => {
+            r = turboReadU30(abc, p);
+            if (!r) throw new Error('eof');
+            p = r[1];
+            return r[0];
+        };
+        const nInt = u30();
+        for (let i = 1; i < nInt; i++) u30();
+        const nUint = u30();
+        for (let i = 1; i < nUint; i++) u30();
+        const nDbl = u30();
+        if (nDbl > 1) p += (nDbl - 1) * 8;
+        const nStr = u30();
+        const targetStrIds = new Set();
+        let strBuddyTitle = -1;
+        let strBuddyMsg = -1;
+        let strFriendHelp = -1;
+        let strUserConfirm = -1;
+        let strIconType = -1;
+        for (let i = 1; i < nStr; i++) {
+            const sl = u30();
+            const s = abc.toString('utf8', p, p + sl);
+            p += sl;
+            if (s === 'buddyOnlineTitle') strBuddyTitle = i;
+            if (s === 'buddyOnlineMessage') strBuddyMsg = i;
+            if (s === 'friendHelpRequestSendedMessage') strFriendHelp = i;
+            if (s === 'userConfirm') strUserConfirm = i;
+            if (s === 'iconType') strIconType = i;
+            if (TURBO_HIDE_NOTIF_KEYS.has(s)) targetStrIds.add(i);
+        }
+        if (strBuddyTitle < 0 || strBuddyMsg < 0 || targetStrIds.size === 0) return null;
+        const nNs = u30();
+        for (let i = 1; i < nNs; i++) { p += 1; u30(); }
+        const nNss = u30();
+        for (let i = 1; i < nNss; i++) {
+            const c = u30();
+            for (let j = 0; j < c; j++) u30();
+        }
+        const mnNames = [''];
+        const nMn = u30();
+        for (let i = 1; i < nMn; i++) {
+            const kind = abc[p++];
+            let nmIdx = 0;
+            if (kind === 7 || kind === 13) {
+                u30(); nmIdx = u30();
+            } else if (kind === 9 || kind === 14) {
+                nmIdx = u30(); u30();
+            } else if (kind === 15 || kind === 16) {
+                nmIdx = u30();
+            } else if (kind === 27 || kind === 28) {
+                u30();
+            } else if (kind === 29) {
+                u30();
+                const c = u30();
+                for (let j = 0; j < c; j++) u30();
+            }
+            mnNames.push(nmIdx);
+        }
+        const userConfirmMns = new Set();
+        for (let i = 1; i < mnNames.length; i++) {
+            if (strUserConfirm >= 0 && mnNames[i] === strUserConfirm) userConfirmMns.add(i);
+        }
+        const nMeth = u30();
+        for (let i = 0; i < nMeth; i++) {
+            const pc = u30();
+            u30();
+            for (let j = 0; j < pc; j++) u30();
+            u30();
+            const fl = abc[p++];
+            if (fl & 0x08) {
+                const oc = u30();
+                for (let j = 0; j < oc; j++) { u30(); p += 1; }
+            }
+            if (fl & 0x80) {
+                for (let j = 0; j < pc; j++) u30();
+            }
+        }
+        const nMd = u30();
+        for (let i = 0; i < nMd; i++) {
+            u30();
+            const ic = u30();
+            for (let j = 0; j < ic; j++) { u30(); u30(); }
+        }
+        const nCls = u30();
+        for (let i = 0; i < nCls; i++) {
+            u30(); u30();
+            const fl = abc[p++];
+            if (fl & 0x08) u30();
+            const ic = u30();
+            for (let j = 0; j < ic; j++) u30();
+            u30();
+            p = turboSkipAbcTraits(abc, p);
+            if (p < 0) return null;
+        }
+        for (let i = 0; i < nCls; i++) {
+            u30();
+            p = turboSkipAbcTraits(abc, p);
+            if (p < 0) return null;
+        }
+        const nScr = u30();
+        for (let i = 0; i < nScr; i++) {
+            u30();
+            p = turboSkipAbcTraits(abc, p);
+            if (p < 0) return null;
+        }
+        const nBody = u30();
+        const candidates = [];
+        const confirmCandidates = [];
+        const friendHelpCandidates = [];
+        const resultPanelCandidates = [];
+        let notifyMn = -1;
+        let addNotifMn = -1;
+        const iconTypeMns = new Set();
+        for (let i = 1; i < mnNames.length; i++) {
+            if (strIconType >= 0 && mnNames[i] === strIconType) iconTypeMns.add(i);
+        }
+        for (let i = 0; i < nBody; i++) {
+            u30(); u30(); u30(); u30(); u30();
+            const cl = u30();
+            const codeStart = p;
+            const code = abc.slice(codeStart, codeStart + cl);
+            p += cl;
+            const ec = u30();
+            for (let j = 0; j < ec; j++) {
+                u30(); u30(); u30(); u30(); u30();
+            }
+            p = turboSkipAbcTraits(abc, p);
+            if (p < 0) return null;
+
+            if (code.length < 3) continue;
+            if (code.indexOf(0x4f) < 0) continue;
+            const hasPushStr = code.indexOf(0x2c) >= 0;
+            const hasGetProp = code.indexOf(0x66) >= 0;
+            if (!hasPushStr && !hasGetProp) continue;
+            const ops = turboWalkAbcOps(code);
+            if (!ops) continue;
+
+            if (notifyMn < 0 && hasPushStr && code.length <= 200) {
+                let hasT = false;
+                let hasM = false;
+                for (let j = 0; j < ops.length; j++) {
+                    if (ops[j].op === 0x2c) {
+                        if (ops[j].arg1 === strBuddyTitle) hasT = true;
+                        else if (ops[j].arg1 === strBuddyMsg) hasM = true;
+                    }
+                }
+                if (hasT && hasM) {
+                    for (let j = 0; j < ops.length; j++) {
+                        if (ops[j].op === 0x4f && ops[j].arg2 === 2) {
+                            notifyMn = ops[j].arg1;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let hasTargetStr = false;
+            let hasFriendHelp = false;
+            let hasUserConfirm = false;
+            let hasIconType = false;
+            for (let j = 0; j < ops.length; j++) {
+                const o = ops[j];
+                if (o.op === 0x2c) {
+                    if (targetStrIds.has(o.arg1)) hasTargetStr = true;
+                    if (strFriendHelp >= 0 && o.arg1 === strFriendHelp) hasFriendHelp = true;
+                } else if (o.op === 0x4f && o.arg2 === 3 && userConfirmMns.has(o.arg1)) {
+                    hasUserConfirm = true;
+                } else if (o.op === 0x66 && iconTypeMns.has(o.arg1)) {
+                    hasIconType = true;
+                }
+            }
+            if (hasTargetStr) {
+                candidates.push({ codeStart: codeStart, ops: ops });
+            }
+            if (hasUserConfirm) {
+                confirmCandidates.push({ codeStart: codeStart, ops: ops });
+            }
+            if (hasFriendHelp) {
+                friendHelpCandidates.push({ codeStart: codeStart, ops: ops });
+                if (addNotifMn < 0) {
+                    for (let j = 0; j < ops.length; j++) {
+                        if (ops[j].op === 0x2c && ops[j].arg1 === strFriendHelp) {
+                            for (let k = j + 1; k < ops.length; k++) {
+                                if (ops[k].op === 0x4f && ops[k].arg2 === 1) {
+                                    addNotifMn = ops[k].arg1;
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            if (hasIconType && code.length <= 320) {
+                resultPanelCandidates.push({ codeStart: codeStart, ops: ops });
+            }
+        }
+        if (notifyMn < 0) return null;
+
+        const patches = [];
+        const pushPopPatch = (codeStart, o, pops) => {
+            const len = o.end - o.pos;
+            if (len < pops) return;
+            const repl = new Array(len).fill(0x02);
+            for (let k = 0; k < pops; k++) repl[k] = 0x29;
+            patches.push({ absOff: codeStart + o.pos, bytes: repl });
+        };
+
+        // 1) Info-only string-keyed calls to notifyMn(title, message)
+        for (let i = 0; i < candidates.length; i++) {
+            const c = candidates[i];
+            const ops = c.ops;
+            for (let j = 0; j < ops.length; j++) {
+                const o = ops[j];
+                if (o.op === 0x4f && o.arg1 === notifyMn && o.arg2 === 2) {
+                    let matched = false;
+                    const stopAt = Math.max(-1, j - 30);
+                    for (let k = j - 1; k > stopAt; k--) {
+                        const prev = ops[k];
+                        if (prev.op === 0x4f || prev.op === 0x47 || prev.op === 0x48) break;
+                        if (prev.op === 0x2c && targetStrIds.has(prev.arg1)) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (matched) pushPopPatch(c.codeStart, o, 3);
+                }
+            }
+        }
+
+        // 2) "Request sent" popup inside confirm() (27+ action types: "...получит твой запрос через мгновение")
+        for (let i = 0; i < confirmCandidates.length; i++) {
+            const c = confirmCandidates[i];
+            const ops = c.ops;
+            for (let j = 0; j < ops.length; j++) {
+                const o = ops[j];
+                if (o.op === 0x4f && o.arg1 === notifyMn && o.arg2 === 2) {
+                    pushPopPatch(c.codeStart, o, 3);
+                }
+            }
+        }
+
+        // 3) friendHelpRequestSendedMessage direct enqueue calls
+        if (addNotifMn >= 0) {
+            for (let i = 0; i < friendHelpCandidates.length; i++) {
+                const c = friendHelpCandidates[i];
+                const ops = c.ops;
+                for (let j = 0; j < ops.length; j++) {
+                    if (ops[j].op === 0x2c && ops[j].arg1 === strFriendHelp) {
+                        for (let k = j + 1; k < ops.length; k++) {
+                            if (ops[k].op === 0x4f && ops[k].arg1 === addNotifMn && ops[k].arg2 === 1) {
+                                pushPopPatch(c.codeStart, ops[k], 2);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // 4) Custom result panel callback (e.g. NY27TeaInvitationResultPanel: "принял/приняла приглашение")
+            for (let i = 0; i < resultPanelCandidates.length; i++) {
+                const c = resultPanelCandidates[i];
+                const ops = c.ops;
+                for (let j = 1; j < ops.length - 1; j++) {
+                    if (
+                        ops[j - 1].op === 0x46 && ops[j - 1].arg2 === 3 &&
+                        ops[j].op === 0x4f && ops[j].arg1 === addNotifMn && ops[j].arg2 === 1 &&
+                        ops[j + 1].op === 0x47
+                    ) {
+                        pushPopPatch(c.codeStart, ops[j], 2);
+                    }
+                }
+            }
+        }
+        if (patches.length === 0) return null;
+        return { patches: patches, mutedNotifs: patches.length };
+    } catch (_) {
+        return null;
+    }
+}
+
 function turboFixAvatarCacheFromBody(body, ver) {
     try {
         if (!body || body.length < 12) return null;
-        if (body.indexOf('removeSkeleton') < 0) return null;
+        const wantAvatar = TURBO_FIX_SWF_TIMERS && body.indexOf('removeSkeleton') >= 0;
+        const wantNotifs = TURBO_HIDE_INFO_NOTIFS && body.indexOf('buddyOnlineTitle') >= 0;
+        if (!wantAvatar && !wantNotifs) return null;
         const nbits = body[0] >> 3;
         const hdrEnd = ((5 + 4 * nbits + 7) >> 3) + 4;
         if (hdrEnd > body.length) return null;
@@ -1722,21 +2039,32 @@ function turboFixAvatarCacheFromBody(body, ver) {
                 const nul = tb.indexOf(0, 4);
                 if (nul > 0 && nul + 1 < tb.length) {
                     const tagAbcOffset = tbStart + nul + 1;
-                    const res = turboPatchAbcAvatarCache(tb.slice(nul + 1), TURBO_AVATAR_CACHE_LIMIT);
-                    if (res) {
+                    const abcSlice = tb.slice(nul + 1);
+                    const resAv = wantAvatar ? turboPatchAbcAvatarCache(abcSlice, TURBO_AVATAR_CACHE_LIMIT) : null;
+                    const resNf = wantNotifs ? turboPatchAbcHideInfoNotifs(abcSlice) : null;
+                    if (resAv || resNf) {
                         const outBody = Buffer.from(body);
-                        for (let i = 0; i < res.patches.length; i++) {
-                            const patch = res.patches[i];
-                            const dst = tagAbcOffset + patch.absOff;
-                            for (let j = 0; j < patch.bytes.length; j++) {
-                                outBody[dst + j] = patch.bytes[j];
+                        const apply = (patches) => {
+                            for (let i = 0; i < patches.length; i++) {
+                                const patch = patches[i];
+                                const dst = tagAbcOffset + patch.absOff;
+                                for (let j = 0; j < patch.bytes.length; j++) {
+                                    outBody[dst + j] = patch.bytes[j];
+                                }
                             }
-                        }
+                        };
+                        if (resAv) apply(resAv.patches);
+                        if (resNf) apply(resNf.patches);
                         const swfHdr = Buffer.allocUnsafe(8);
                         swfHdr.write('FWS', 0, 'ascii');
                         swfHdr[3] = ver;
                         swfHdr.writeUInt32LE(outBody.length + 8, 4);
-                        return { buf: Buffer.concat([swfHdr, outBody]), origLimit: res.origLimit, newLimit: res.newLimit };
+                        return {
+                            buf: Buffer.concat([swfHdr, outBody]),
+                            origLimit: resAv ? resAv.origLimit : 0,
+                            newLimit: resAv ? resAv.newLimit : 0,
+                            mutedNotifs: resNf ? resNf.mutedNotifs : 0
+                        };
                     }
                 }
             }
@@ -2012,10 +2340,12 @@ function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
             turboFixAvatarCacheAsync(rawBuf, (res) => {
                 const finalBuf = res ? res.buf : rawBuf;
                 if (res) {
-                    turboStats.avatarCacheHits += 1;
+                    if (res.newLimit > 0) turboStats.avatarCacheHits += 1;
+                    if (res.mutedNotifs > 0) turboStats.notifsMuted += res.mutedNotifs;
                     log.info(
-                        '[tgc-patch][avatar-cache] ' + entry.rel +
-                        ' maxSkeletons ' + res.origLimit + ' -> ' + res.newLimit +
+                        '[tgc-patch][pnz-city] ' + entry.rel +
+                        (res.newLimit > 0 ? ' maxSkeletons ' + res.origLimit + ' -> ' + res.newLimit : '') +
+                        (res.mutedNotifs > 0 ? ' mutedNotifs=' + res.mutedNotifs : '') +
                         ' (' + (Date.now() - t0) + ' ms)'
                     );
                 } else {
@@ -2581,10 +2911,12 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
                     if (transformMode === 'avatar-cache') {
                         turboFixAvatarCacheAsync(rawBuf, (res) => {
                             if (res) {
-                                turboStats.avatarCacheHits += 1;
+                                if (res.newLimit > 0) turboStats.avatarCacheHits += 1;
+                                if (res.mutedNotifs > 0) turboStats.notifsMuted += res.mutedNotifs;
                                 log.info(
-                                    '[tgc-patch][avatar-cache] ' + entry.rel +
-                                    ' maxSkeletons ' + res.origLimit + ' -> ' + res.newLimit +
+                                    '[tgc-patch][pnz-city] ' + entry.rel +
+                                    (res.newLimit > 0 ? ' maxSkeletons ' + res.origLimit + ' -> ' + res.newLimit : '') +
+                                    (res.mutedNotifs > 0 ? ' mutedNotifs=' + res.mutedNotifs : '') +
                                     ' (' + (Date.now() - t0) + ' ms)'
                                 );
                                 deliver(res.buf);
@@ -2751,6 +3083,7 @@ function reimplementProtocols() {
         ', autoPrio=' + TURBO_AUTO_PRIO +
         ', liteDrones=' + TURBO_LITE_DRONES +
         ', fixSwfTimers=' + TURBO_FIX_SWF_TIMERS +
+        ', hideInfoNotifs=' + TURBO_HIDE_INFO_NOTIFS +
         ', dpi=' + dpiVal +
         ', vkFriendsToken=' + TURBO_VK_FRIENDS_TOKEN +
         ', threadpool=' + (process.env.UV_THREADPOOL_SIZE || 'default')

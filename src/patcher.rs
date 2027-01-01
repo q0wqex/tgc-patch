@@ -7,6 +7,7 @@ pub struct PatchOptions {
     pub vk_friends_token: bool,
     pub no_lite_drones: bool,
     pub no_fix_swf_timers: bool,
+    pub hide_info_notifs: bool,
 }
 
 pub const PATCH_MARKER_PREFIX: &str = "TGC_TURBO_PATCH_";
@@ -75,6 +76,11 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         } else {
             "true"
         };
+        let hide_notifs_flag = if opts.hide_info_notifs {
+            "true"
+        } else {
+            "false"
+        };
         let vk_tok_flag = if opts.vk_friends_token {
             "true"
         } else {
@@ -86,6 +92,7 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
             .replace("__TURBO_AUTO_PRIO__", prio_flag)
             .replace("__TURBO_LITE_DRONES__", lite_drones_flag)
             .replace("__TURBO_FIX_SWF_TIMERS__", fix_timers_flag)
+            .replace("__TURBO_HIDE_INFO_NOTIFS__", hide_notifs_flag)
             .replace("__TURBO_VK_FRIENDS_TOKEN__", vk_tok_flag);
         out.push_str(&body);
     }
@@ -451,6 +458,8 @@ mod tests {
         assert!(rp.starts_with("/* TGC_TURBO_PATCH_PROTO */"));
         assert!(rp.contains("__TURBO_USE_HTTP2__"));
         assert!(rp.contains("__TURBO_FIX_SWF_TIMERS__"));
+        assert!(rp.contains("__TURBO_HIDE_INFO_NOTIFS__"));
+        assert!(rp.contains("turboPatchAbcHideInfoNotifs"));
         assert!(rp.contains("turboFixSwfTimers"));
         assert!(rp.contains("function reimplementProtocols()"));
 
