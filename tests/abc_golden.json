@@ -1,0 +1,97 @@
+{
+  "timers": {
+    "len": 130,
+    "sha": "6f0a0ae45b943b9a9a9bba42811f1a83fd95aea126cbd8f4d3c5b98bbec2d33a"
+  },
+  "avatar": {
+    "patches": [
+      {
+        "absOff": 173,
+        "bytes": [
+          6
+        ]
+      },
+      {
+        "absOff": 196,
+        "bytes": [
+          36,
+          6
+        ]
+      }
+    ],
+    "sha": "25f44b8e08c59c04d2a26a34a04af5598269b7bffab2ad27f6b93078760b5b41"
+  },
+  "notifs": {
+    "patches": [
+      {
+        "absOff": 397,
+        "bytes": [
+          41,
+          41,
+          41
+        ]
+      },
+      {
+        "absOff": 417,
+        "bytes": [
+          41,
+          41,
+          41
+        ]
+      },
+      {
+        "absOff": 431,
+        "bytes": [
+          41,
+          41,
+          2
+        ]
+      },
+      {
+        "absOff": 449,
+        "bytes": [
+          41,
+          41,
+          2
+        ]
+      },
+      {
+        "absOff": 484,
+        "bytes": [
+          41,
+          41,
+          2
+        ]
+      },
+      {
+        "absOff": 490,
+        "bytes": [
+          41,
+          41,
+          2
+        ]
+      },
+      {
+        "absOff": 496,
+        "bytes": [
+          41,
+          41,
+          2
+        ]
+      },
+      {
+        "absOff": 512,
+        "bytes": [
+          41,
+          41,
+          41
+        ]
+      }
+    ],
+    "sha": "4eba15c0f10387a3e90d65f969d45fd72ee68eff75013f39eaf00519b3345f3f"
+  },
+  "transfer": {
+    "len": 987,
+    "sha": "e7d671c91ca4682beb0ebb23f727b4cc9e717dfb2bc0ff37b244c4d0ba7d5468"
+  }
+}

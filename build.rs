@@ -88,28 +88,60 @@ fn lzss_decode(data: &[u8]) -> Vec<u8> {
     out
 }
 
+const RUNTIME_PARTS: &[&str] = &[
+    "00_config.js",
+    "10_cache_index.js",
+    "20_priority.js",
+    "30_swf_common.js",
+    "30_abc_core.js",
+    "31_abc_timers.js",
+    "32_abc_avatar.js",
+    "33_abc_notifs.js",
+    "34_abc_transfer.js",
+    "35_swf_pipeline.js",
+    "40_net_cache.js",
+    "50_protocol.js",
+];
+
+fn compress_js_asset(name: &str, normalized: &str, out_dir: &PathBuf) {
+    let bytes = normalized.as_bytes();
+    let compressed = lzss_encode(bytes);
+    let check = lzss_decode(&compressed);
+    assert_eq!(check.as_slice(), bytes, "LZSS roundtrip failed for {name}");
+    let dst_path = out_dir.join(format!("{name}.lzss"));
+    fs::write(&dst_path, &compressed)
+        .unwrap_or_else(|e| panic!("Failed to write {}: {e}", dst_path.display()));
+}
+
 fn compress_js_assets() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
-    let assets = [
-        "reimplement_protocols",
-        "big_brother",
-        "http_service",
-        "logger",
-    ];
+
+    // Bundle modular runtime parts in deterministic order for reimplement_protocols.
+    let runtime_dir = manifest_dir.join("src").join("js").join("runtime");
+    println!("cargo:rerun-if-changed={}", runtime_dir.display());
+    let mut bundle = String::new();
+    for part in RUNTIME_PARTS {
+        let part_path = runtime_dir.join(part);
+        println!("cargo:rerun-if-changed={}", part_path.display());
+        let raw = fs::read_to_string(&part_path)
+            .unwrap_or_else(|e| panic!("Failed to read {}: {e}", part_path.display()));
+        let normalized = raw.replace("\r\n", "\n");
+        if !bundle.is_empty() && !bundle.ends_with('\n') {
+            bundle.push('\n');
+        }
+        bundle.push_str(&normalized);
+    }
+    compress_js_asset("reimplement_protocols", &bundle, &out_dir);
+
+    let assets = ["big_brother", "http_service", "logger"];
     for name in assets {
         let src_path = manifest_dir.join("src").join("js").join(format!("{name}.js"));
         println!("cargo:rerun-if-changed={}", src_path.display());
         let raw = fs::read_to_string(&src_path)
             .unwrap_or_else(|e| panic!("Failed to read {}: {e}", src_path.display()));
         let normalized = raw.replace("\r\n", "\n");
-        let bytes = normalized.as_bytes();
-        let compressed = lzss_encode(bytes);
-        let check = lzss_decode(&compressed);
-        assert_eq!(check.as_slice(), bytes, "LZSS roundtrip failed for {name}");
-        let dst_path = out_dir.join(format!("{name}.lzss"));
-        fs::write(&dst_path, &compressed)
-            .unwrap_or_else(|e| panic!("Failed to write {}: {e}", dst_path.display()));
+        compress_js_asset(name, &normalized, &out_dir);
     }
 }
 
