@@ -149,7 +149,12 @@ pub fn cache_dir() -> Option<PathBuf> {
     user_data_dir().map(|d| d.join("SwfFastCache"))
 }
 
-pub fn apply_mms_cfg(gc_tuning: bool, dev_drop: &[String], dev_set: &[String]) {
+pub fn apply_mms_cfg(
+    gc_tuning: bool,
+    dev_drop: &[String],
+    dev_set: &[String],
+    log: &mut dyn FnMut(&str),
+) {
     let Some(path) = mms_cfg_path() else {
         return;
     };
@@ -161,7 +166,7 @@ pub fn apply_mms_cfg(gc_tuning: bool, dev_drop: &[String], dev_set: &[String]) {
         if let Ok(existing) = fs::read_to_string(&path) {
             if !existing.contains(MMS_MARKER) && !existing.contains(MMS_LEGACY_MARKER) {
                 let _ = fs::copy(&path, &bak);
-                println!("[OK] Backed up existing mms.cfg -> {}", bak.display());
+                log(&format!("[OK] Backed up existing mms.cfg -> {}", bak.display()));
             }
         }
     }
@@ -200,31 +205,31 @@ pub fn apply_mms_cfg(gc_tuning: bool, dev_drop: &[String], dev_set: &[String]) {
     if fs::write(&path, content).is_ok() {
         let gc = if gc_tuning { "MMgc tuned" } else { "stock GC" };
         if !dev_drop.is_empty() || !dev_set.is_empty() {
-            println!("[DEV] mms.cfg drop={dev_drop:?} set={dev_set:?}");
+            log(&format!("[DEV] mms.cfg drop={dev_drop:?} set={dev_set:?}"));
         }
-        println!(
+        log(&format!(
             "[OK] mms.cfg updated (AVM2 CacheSizeBindings=0, Metadata=0, {gc}, Jitter=0, AS3Hardening=0, AS3OSR=4, Timeout=60)"
-        );
+        ));
     }
 }
 
-pub fn restore_mms_cfg() {
+pub fn restore_mms_cfg(log: &mut dyn FnMut(&str)) {
     let Some(path) = mms_cfg_path() else {
         return;
     };
     let bak = path.with_extension("cfg.bak");
     if bak.is_file() {
         if fs::rename(&bak, &path).is_ok() {
-            println!("[OK] Restored original mms.cfg from {}", bak.display());
+            log(&format!("[OK] Restored original mms.cfg from {}", bak.display()));
         }
     } else if path.is_file() {
         let _ = fs::remove_file(&path);
-        println!("[OK] Removed mms.cfg: {}", path.display());
+        log(&format!("[OK] Removed mms.cfg: {}", path.display()));
     }
 }
 
 #[cfg(target_os = "windows")]
-pub fn apply_windows_gpu_pref(asar_path: &Path) {
+pub fn apply_windows_gpu_pref(asar_path: &Path, log: &mut dyn FnMut(&str)) {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let Some(exe) = executable_for_asar(asar_path) else {
@@ -247,15 +252,15 @@ pub fn apply_windows_gpu_pref(asar_path: &Path) {
         .creation_flags(0x0800_0000)
         .status();
     if status.map(|s| s.success()).unwrap_or(false) {
-        println!("[OK] Windows DirectX High Performance GPU preference set.");
+        log("[OK] Windows DirectX High Performance GPU preference set.");
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn apply_windows_gpu_pref(_asar_path: &Path) {}
+pub fn apply_windows_gpu_pref(_asar_path: &Path, _log: &mut dyn FnMut(&str)) {}
 
 #[cfg(target_os = "windows")]
-pub fn restore_windows_gpu_pref(asar_path: &Path) {
+pub fn restore_windows_gpu_pref(asar_path: &Path, log: &mut dyn FnMut(&str)) {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let Some(exe) = executable_for_asar(asar_path) else {
@@ -273,31 +278,33 @@ pub fn restore_windows_gpu_pref(asar_path: &Path) {
         .stderr(Stdio::null())
         .creation_flags(0x0800_0000)
         .status();
-    println!("[OK] Windows DirectX GPU preference removed.");
+    log("[OK] Windows DirectX GPU preference removed.");
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn restore_windows_gpu_pref(_asar_path: &Path) {}
+pub fn restore_windows_gpu_pref(_asar_path: &Path, _log: &mut dyn FnMut(&str)) {}
 
 /// Re-signs the macOS `.app` bundle ad-hoc after modifying `app.asar` so Gatekeeper does not
 /// report the app as damaged.
 #[cfg(target_os = "macos")]
-pub fn resign_macos_bundle(asar_path: &Path) {
-    use std::process::Command;
+pub fn resign_macos_bundle(asar_path: &Path, log: &mut dyn FnMut(&str)) {
+    use std::process::{Command, Stdio};
     let mut cur = asar_path.parent();
     while let Some(dir) = cur {
         if dir.extension().and_then(|e| e.to_str()) == Some("app") {
             let status = Command::new("codesign")
                 .args(["--force", "--deep", "--sign", "-", &dir.to_string_lossy()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status();
             if status.map(|s| s.success()).unwrap_or(false) {
-                println!("[OK] Re-signed macOS bundle (ad-hoc): {}", dir.display());
+                log(&format!("[OK] Re-signed macOS bundle (ad-hoc): {}", dir.display()));
             } else {
-                eprintln!(
+                log(&format!(
                     "[WARN] codesign failed for {}. If macOS blocks launch, run: xattr -cr \"{}\"",
                     dir.display(),
                     dir.display()
-                );
+                ));
             }
             return;
         }
@@ -306,7 +313,7 @@ pub fn resign_macos_bundle(asar_path: &Path) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn resign_macos_bundle(_asar_path: &Path) {}
+pub fn resign_macos_bundle(_asar_path: &Path, _log: &mut dyn FnMut(&str)) {}
 
 pub fn create_direct_shortcut(asar_path: &Path) -> Result<PathBuf, String> {
     let exe = executable_for_asar(asar_path).ok_or_else(|| {
@@ -345,16 +352,21 @@ pub fn create_direct_shortcut(asar_path: &Path) -> Result<PathBuf, String> {
             wd = work_dir.to_string_lossy().replace('\'', "''"),
             icon = icon_str,
         );
-        let status = {
+        let out = {
             use std::os::windows::process::CommandExt;
             Command::new("powershell")
                 .args(["-NoProfile", "-Command", &ps])
                 .creation_flags(0x0800_0000)
-                .status()
+                .output()
                 .map_err(|e| format!("Failed to invoke PowerShell: {e}"))?
         };
-        if !status.success() {
-            return Err("PowerShell shortcut creation failed".to_string());
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "PowerShell shortcut creation failed".to_string()
+            } else {
+                format!("PowerShell shortcut creation failed: {err}")
+            });
         }
         Ok(lnk)
     }
@@ -423,7 +435,7 @@ fn tgc_is_running(exe: &Path) -> bool {
 }
 
 /// Closes a running Tortuga Game Club (all of its processes). Returns true if it was running.
-pub fn close_tgc(asar_path: &Path) -> bool {
+pub fn close_tgc(asar_path: &Path, log: &mut dyn FnMut(&str)) -> bool {
     use std::process::Command;
     let Some(exe) = executable_for_asar(asar_path) else {
         return false;
@@ -431,7 +443,7 @@ pub fn close_tgc(asar_path: &Path) -> bool {
     if !tgc_is_running(&exe) {
         return false;
     }
-    println!("[INFO] Tortuga Game Club is running — closing it...");
+    log("[INFO] Tortuga Game Club is running — closing it...");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -450,12 +462,12 @@ pub fn close_tgc(asar_path: &Path) -> bool {
     }
     for _ in 0..40 {
         if !tgc_is_running(&exe) {
-            println!("[OK] Tortuga Game Club closed");
+            log("[OK] Tortuga Game Club closed");
             std::thread::sleep(std::time::Duration::from_millis(500));
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    println!("[WARN] Tortuga Game Club may still be running");
+    log("[WARN] Tortuga Game Club may still be running");
     true
 }

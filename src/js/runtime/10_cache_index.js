@@ -398,5 +398,4 @@ function turboClearCacheNow() {
     try { fs.mkdirSync(root, { recursive: true }); } catch (_) {}
     log.info('[tgc-patch][cache] cleared SwfFastCache + RAM + lite-drones');
 }
-global.__turboClearCache = turboClearCacheNow;
 

@@ -120,18 +120,26 @@ fn compress_js_assets() {
     // Bundle modular runtime parts in deterministic order for reimplement_protocols.
     let runtime_dir = manifest_dir.join("src").join("js").join("runtime");
     println!("cargo:rerun-if-changed={}", runtime_dir.display());
-    let mut bundle = String::new();
+    let mut bundle = String::from(
+        "/* TGC_TURBO_PATCH_PROTO */\nconst { reimplementProtocols, turboSchedulePriorityBoost } = (function () {\n'use strict';\n",
+    );
     for part in RUNTIME_PARTS {
         let part_path = runtime_dir.join(part);
         println!("cargo:rerun-if-changed={}", part_path.display());
         let raw = fs::read_to_string(&part_path)
             .unwrap_or_else(|e| panic!("Failed to read {}: {e}", part_path.display()));
         let normalized = raw.replace("\r\n", "\n");
-        if !bundle.is_empty() && !bundle.ends_with('\n') {
+        if !bundle.ends_with('\n') {
             bundle.push('\n');
         }
         bundle.push_str(&normalized);
     }
+    if !bundle.ends_with('\n') {
+        bundle.push('\n');
+    }
+    bundle.push_str(
+        "global.__turboClearCache = turboClearCacheNow;\nreturn {\n    reimplementProtocols: reimplementProtocols,\n    turboSchedulePriorityBoost: turboSchedulePriorityBoost\n};\n})();\n",
+    );
     compress_js_asset("reimplement_protocols", &bundle, &out_dir);
 
     let assets = ["big_brother", "http_service", "logger"];

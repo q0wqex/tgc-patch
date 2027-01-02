@@ -1,4 +1,3 @@
-/* TGC_TURBO_PATCH_PROTO */
 const turboOs = require('os');
 if (!process.env.UV_THREADPOOL_SIZE) {
     process.env.UV_THREADPOOL_SIZE = '16';

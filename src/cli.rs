@@ -1,5 +1,5 @@
 use crate::options::{PatchOptions, ALL_NOTIF_CATS, INFO_ONLY_NOTIF_CATS};
-use crate::pipeline::{self, fmt_mb, StatusReport};
+use crate::pipeline::{self, StatusReport};
 use crate::{platform, updater, VERSION};
 use std::path::PathBuf;
 
@@ -261,80 +261,7 @@ pub fn parse_args(args: &[String]) -> CliRequest {
 }
 
 pub fn print_status(report: &StatusReport) {
-    println!("=== tgc-patch v{VERSION} — Status ===");
-    println!("app.asar: {}", report.asar_path.display());
-    if let Some(size) = report.asar_size {
-        println!("ASAR size: {} MB", fmt_mb(size));
-    }
-
-    if let Some(e) = &report.inspect_error {
-        println!("Could not inspect app.asar: {e}");
-    } else {
-        println!("TGC version: {}", report.tgc_version);
-        println!(
-            "Patch state: {}",
-            if report.patched {
-                "PATCHED"
-            } else {
-                "ORIGINAL / UNPATCHED"
-            }
-        );
-        if report.patched {
-            match &report.applied_args {
-                Some(a) if a.is_empty() => println!("Applied args: (none)"),
-                Some(a) => println!("Applied args: {}", a.join(" ")),
-                None => println!("Applied args: unknown"),
-            }
-            let notifs_str = if !report.mute_notifs.is_empty() {
-                report.mute_notifs.join(",")
-            } else {
-                "none".to_string()
-            };
-            println!(
-                "  Profile: {} | HTTP/2: {} | Auto-priority: {} | Scale=1: {} | Lite drones: {} | Fix SWF timers: {} | Mute notifs: {} | Editable transfer: {}",
-                report.gpu_profile,
-                report.http2,
-                report.auto_priority,
-                report.scale_1,
-                report.lite_drones,
-                report.fix_swf_timers,
-                notifs_str,
-                report.editable_transfer
-            );
-        }
-    }
-
-    println!(
-        "Backup: {}",
-        match report.bak_size {
-            Some(sz) => format!("{} ({} MB)", report.bak_path.display(), fmt_mb(sz)),
-            None => "none".to_string(),
-        }
-    );
-
-    if let Some(mms) = &report.mms_path {
-        println!(
-            "mms.cfg: {}",
-            if report.mms_exists {
-                mms.display().to_string()
-            } else {
-                "not present".to_string()
-            }
-        );
-    }
-
-    if let Some(cdir) = &report.cache_dir {
-        if cdir.is_dir() {
-            println!(
-                "SwfFastCache: {} ({} files, {} MB)",
-                cdir.display(),
-                report.cache_files,
-                fmt_mb(report.cache_bytes)
-            );
-        } else {
-            println!("SwfFastCache: not created yet");
-        }
-    }
+    pipeline::emit_status(report, &mut pipeline::stdout_log);
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -360,7 +287,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     if req.do_update {
-        match updater::perform_update()? {
+        match updater::perform_update(&mut pipeline::stdout_log)? {
             Some(_) => {}
             None => {
                 println!("[OK] Already up to date: v{VERSION}");
@@ -370,21 +297,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     if req.clear_cache {
-        pipeline::clear_cache()?;
+        pipeline::clear_cache(&mut pipeline::stdout_log)?;
         if !req.restore && !req.show_status && !req.make_shortcut && !req.patch_flag_seen {
             return Ok(());
         }
     }
 
-    let asar_path = match req.asar_arg.or_else(platform::default_asar_path) {
-        Some(p) if p.is_file() => p,
-        Some(p) => return Err(format!("app.asar not found: {}", p.display())),
-        None => {
-            return Err(
-                "Could not locate Tortuga Game Club app.asar. Pass --asar <PATH>.".to_string(),
-            )
-        }
-    };
+    let asar_path = pipeline::resolve_asar_path(req.asar_arg.as_deref())?;
 
     if req.show_status {
         let report = pipeline::inspect_status(&asar_path);
@@ -399,11 +318,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     if req.restore {
-        return pipeline::restore_backup(&asar_path, req.opts.close_tgc);
+        return pipeline::restore_backup(&asar_path, req.opts.close_tgc, &mut pipeline::stdout_log);
     }
 
     let rec = recorded_args(args);
-    pipeline::apply_patch(&asar_path, &req.opts, &rec, req.make_shortcut)
+    pipeline::apply_patch(
+        &asar_path,
+        &req.opts,
+        &rec,
+        req.make_shortcut,
+        &mut pipeline::stdout_log,
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]

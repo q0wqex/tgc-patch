@@ -283,12 +283,12 @@ fn verify_executable_magic(path: &Path) -> Result<(), String> {
 
 /// Downloads and replaces the running executable with the latest GitHub release.
 /// Returns `Ok(Some(new_version))` when updated, `Ok(None)` if already up to date.
-pub fn perform_update() -> Result<Option<String>, String> {
+pub fn perform_update(log: &mut dyn FnMut(&str)) -> Result<Option<String>, String> {
     let Some(info) = check_for_update()? else {
         return Ok(None);
     };
     let current = env!("CARGO_PKG_VERSION");
-    println!("[INFO] Updating tgc-patch v{current} -> v{} ...", info.version);
+    log(&format!("[INFO] Updating tgc-patch v{current} -> v{} ...", info.version));
 
     let exe = env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
     let tmp = tmp_path_for(&exe);
@@ -308,9 +308,9 @@ pub fn perform_update() -> Result<Option<String>, String> {
             continue;
         }
         let label = if is_mirror { "jsDelivr" } else { "GitHub" };
-        println!("[INFO] Downloading via {label}...");
+        log(&format!("[INFO] Downloading via {label}..."));
         let _ = fs::remove_file(&tmp);
-        let status = new_curl_cmd()
+        let output = new_curl_cmd()
             .args([
                 "-fsSL",
                 "--connect-timeout",
@@ -323,15 +323,15 @@ pub fn perform_update() -> Result<Option<String>, String> {
                 &tmp.to_string_lossy(),
                 url,
             ])
-            .status();
-        match status {
-            Ok(s) if s.success() => {
+            .output();
+        match output {
+            Ok(o) if o.status.success() => {
                 downloaded_from = Some(label);
                 break;
             }
             Ok(_) => {
                 last_err = format!("{label} download failed");
-                println!("[WARN] {label} download failed, trying fallback...");
+                log(&format!("[WARN] {label} download failed, trying fallback..."));
             }
             Err(e) => {
                 last_err = if e.kind() == std::io::ErrorKind::NotFound {
@@ -364,7 +364,7 @@ pub fn perform_update() -> Result<Option<String>, String> {
                 "SHA-256 mismatch! expected {expected_hex}, got {actual_hex}"
             ));
         }
-        println!("[OK] SHA-256 verified.");
+        log("[OK] SHA-256 verified.");
     }
 
     #[cfg(unix)]
@@ -393,7 +393,7 @@ pub fn perform_update() -> Result<Option<String>, String> {
         }
     }
 
-    println!("[OK] Updated to v{}. Restart tgc-patch to use the new version.", info.version);
+    log(&format!("[OK] Updated to v{}. Restart tgc-patch to use the new version.", info.version));
     Ok(Some(info.version))
 }
 

@@ -1,17 +1,20 @@
+use crate::cli;
 use crate::options::{
     args_from_enabled, enabled_from_args, tab_opt_indices, Tab, ALL_TABS, INFO_ONLY_NOTIF_CATS,
     OPTS,
 };
+use crate::pipeline::{self, StatusReport};
+use crate::{platform, updater};
 use super::theme::*;
 use super::Event;
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 
 pub(super) enum Msg {
     Line(String),
     Done(bool),
+    StatusDone(Result<StatusReport, String>),
     UpdateAvailable(String),
 }
 
@@ -204,120 +207,123 @@ impl App {
         args_from_enabled(&self.enabled, &self.asar)
     }
 
-    fn start_status_check(&mut self, silent: bool) {
-        let mut args = vec!["--status".to_string()];
-        let asar = self.asar.trim();
-        if !asar.is_empty() {
-            args.push("--asar".to_string());
-            args.push(asar.to_string());
+    fn custom_asar_path(&self) -> Option<PathBuf> {
+        let s = self.asar.trim();
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
         }
-        self.spawn_task("Статус", args, silent);
     }
 
-    fn spawn_task(&mut self, label: &str, args: Vec<String>, silent: bool) {
+    fn start_status_check(&mut self, silent: bool) {
         if self.running {
             return;
         }
         self.running = true;
         self.silent = silent;
-        self.active_task = label.to_string();
+        self.active_task = "Статус".to_string();
+        let asar_opt = self.custom_asar_path();
         if !silent {
             self.logs.clear();
             self.log_scroll = 0;
             self.feedback = None;
-            self.logs.push(format!(">>> tgc-patch {}", args.join(" ")));
+            let preview = match &asar_opt {
+                Some(p) => format!(">>> tgc-patch --status --asar {}", p.display()),
+                None => ">>> tgc-patch --status".to_string(),
+            };
+            self.logs.push(preview);
         }
         let tx = self.tx.clone();
+        thread::spawn(move || match pipeline::resolve_asar_path(asar_opt.as_deref()) {
+            Ok(asar_path) => {
+                let report = pipeline::inspect_status(&asar_path);
+                if !silent {
+                    let mut sink = |line: &str| {
+                        let _ = tx.send(Msg::Line(line.to_string()));
+                    };
+                    pipeline::emit_status(&report, &mut sink);
+                }
+                let _ = tx.send(Msg::StatusDone(Ok(report)));
+            }
+            Err(e) => {
+                if !silent {
+                    let _ = tx.send(Msg::Line(format!("[ERR] {e}")));
+                }
+                let _ = tx.send(Msg::StatusDone(Err(e)));
+            }
+        });
+    }
+
+    fn spawn_worker<F>(&mut self, label: &str, cmd_preview: String, work: F)
+    where
+        F: FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send + 'static,
+    {
+        if self.running {
+            return;
+        }
+        self.running = true;
+        self.silent = false;
+        self.active_task = label.to_string();
+        self.logs.clear();
+        self.log_scroll = 0;
+        self.feedback = None;
+        self.logs.push(format!(">>> {cmd_preview}"));
+        let tx = self.tx.clone();
         thread::spawn(move || {
-            let exe = match std::env::current_exe() {
-                Ok(e) => e,
+            let mut sink = |line: &str| {
+                let _ = tx.send(Msg::Line(line.to_string()));
+            };
+            let ok = match work(&mut sink) {
+                Ok(()) => true,
                 Err(err) => {
                     let _ = tx.send(Msg::Line(format!("[ERR] {err}")));
-                    let _ = tx.send(Msg::Done(false));
-                    return;
+                    false
                 }
             };
-            let mut cmd = Command::new(exe);
-            cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(err) => {
-                    let _ = tx.send(Msg::Line(format!("[ERR] {err}")));
-                    let _ = tx.send(Msg::Done(false));
-                    return;
-                }
-            };
-            let tx_out = tx.clone();
-            let h_out = child.stdout.take().map(|out| {
-                thread::spawn(move || {
-                    for line in lossy_lines(out) {
-                        let _ = tx_out.send(Msg::Line(line));
-                    }
-                })
-            });
-            let tx_err = tx.clone();
-            let h_err = child.stderr.take().map(|err| {
-                thread::spawn(move || {
-                    for line in lossy_lines(err) {
-                        let _ = tx_err.send(Msg::Line(line));
-                    }
-                })
-            });
-            let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-            if let Some(h) = h_out {
-                let _ = h.join();
-            }
-            if let Some(h) = h_err {
-                let _ = h.join();
-            }
             let _ = tx.send(Msg::Done(ok));
         });
     }
 
-    fn parse_status(&mut self, raw: &str, ok: bool) {
-        if !ok {
-            self.tgc_version = None;
-            self.patch_state = PatchState::NotFound;
-            return;
-        }
-        let mut found_ver = None;
-        let mut found_state = PatchState::Unknown;
-        let mut found_args: Option<Vec<String>> = None;
-        for line in raw.lines() {
-            if let Some(rest) = line.strip_prefix("TGC version:") {
-                let v = rest.trim();
-                if !v.is_empty() && v != "unknown" {
-                    found_ver = Some(v.to_string());
-                }
-            } else if let Some(rest) = line.strip_prefix("Applied args:") {
-                let r = rest.trim();
-                if r == "(none)" {
-                    found_args = Some(Vec::new());
-                } else if !r.is_empty() && r != "unknown" {
-                    found_args = Some(r.split_whitespace().map(String::from).collect());
-                }
-            } else if let Some(rest) = line.strip_prefix("Patch state:") {
-                let s = rest.trim().to_ascii_uppercase();
-                found_state = if s.contains("PATCHED") && !s.contains("UNPATCHED") {
-                    PatchState::Patched
-                } else if s.contains("ORIGINAL") || s.contains("UNPATCHED") {
-                    PatchState::Unpatched
+    pub(super) fn apply_status_report(&mut self, res: Result<StatusReport, String>) -> bool {
+        match res {
+            Err(_) => {
+                self.tgc_version = None;
+                self.patch_state = PatchState::NotFound;
+                self.applied = None;
+                self.sync_from_applied = false;
+                false
+            }
+            Ok(report) => {
+                if report.inspect_error.is_some() {
+                    self.tgc_version = None;
+                    self.patch_state = PatchState::Unknown;
+                    self.applied = None;
                 } else {
-                    PatchState::Unknown
-                };
+                    self.tgc_version =
+                        if !report.tgc_version.is_empty() && report.tgc_version != "unknown" {
+                            Some(report.tgc_version)
+                        } else {
+                            None
+                        };
+                    self.patch_state = if report.patched {
+                        PatchState::Patched
+                    } else {
+                        PatchState::Unpatched
+                    };
+                    self.applied = match (&self.patch_state, report.applied_args) {
+                        (PatchState::Patched, Some(a)) => Some(enabled_from_args(&a)),
+                        _ => None,
+                    };
+                }
+                if self.sync_from_applied {
+                    if let Some(a) = self.applied {
+                        self.enabled = a;
+                    }
+                    self.sync_from_applied = false;
+                }
+                true
             }
-        }
-        self.tgc_version = found_ver;
-        self.patch_state = found_state;
-        self.applied = match (&self.patch_state, found_args) {
-            (PatchState::Patched, Some(a)) => Some(enabled_from_args(&a)),
-            _ => None,
-        };
-        if self.sync_from_applied {
-            if let Some(a) = self.applied {
-                self.enabled = a;
-            }
-            self.sync_from_applied = false;
         }
     }
 
@@ -330,48 +336,44 @@ impl App {
                     self.update_available = Some(ver);
                 }
                 Msg::Line(line) => {
-                    if self.active_task == "Статус" && self.silent {
-                        self.logs.push(line);
+                    self.logs.push(line);
+                }
+                Msg::StatusDone(res) => {
+                    let was_silent = self.silent;
+                    self.running = false;
+                    self.silent = false;
+                    let ok = self.apply_status_report(res);
+                    if !was_silent {
+                        self.feedback = Some((
+                            if ok {
+                                "статус обновлён".to_string()
+                            } else {
+                                "не удалось проверить статус".to_string()
+                            },
+                            if ok { STATUS_OK } else { STATUS_ERR },
+                        ));
                     } else {
-                        self.logs.push(line);
+                        self.logs.clear();
                     }
                 }
                 Msg::Done(ok) => {
                     let task = self.active_task.clone();
-                    let was_silent = self.silent;
                     self.running = false;
                     self.silent = false;
-                    if task == "Статус" {
-                        let joined = self.logs.join("\n");
-                        self.parse_status(&joined, ok);
-                        if !was_silent {
-                            self.feedback = Some((
-                                if ok {
-                                    "статус обновлён".to_string()
-                                } else {
-                                    "не удалось проверить статус".to_string()
-                                },
-                                if ok { STATUS_OK } else { STATUS_ERR },
-                            ));
+                    if ok && task == "Обновление" {
+                        self.updated_to = self.update_available.take();
+                    }
+                    self.feedback = Some((
+                        if ok {
+                            format!("{task}: готово")
                         } else {
-                            self.logs.clear();
-                        }
-                    } else {
-                        if ok && task == "Обновление" {
-                            self.updated_to = self.update_available.take();
-                        }
-                        self.feedback = Some((
-                            if ok {
-                                format!("{task}: готово")
-                            } else {
-                                format!("{task}: ошибка")
-                            },
-                            if ok { STATUS_OK } else { STATUS_ERR },
-                        ));
-                        if matches!(task.as_str(), "Патч" | "Откат") {
-                            self.sync_from_applied = true;
-                            self.start_status_check(true);
-                        }
+                            format!("{task}: ошибка")
+                        },
+                        if ok { STATUS_OK } else { STATUS_ERR },
+                    ));
+                    if matches!(task.as_str(), "Патч" | "Откат") {
+                        self.sync_from_applied = true;
+                        self.start_status_check(true);
                     }
                 }
             }
@@ -408,29 +410,60 @@ impl App {
             return;
         }
         match target {
-            Focus::Patch => self.spawn_task("Патч", self.patch_args(), false),
+            Focus::Patch => {
+                let patch_args = self.patch_args();
+                let preview = format!("tgc-patch {}", patch_args.join(" "));
+                let mut argv = Vec::with_capacity(patch_args.len() + 1);
+                argv.push("tgc-patch".to_string());
+                argv.extend(patch_args);
+                let req = cli::parse_args(&argv);
+                let rec = cli::recorded_args(&argv);
+                self.spawn_worker("Патч", preview, move |log| {
+                    let asar_path = pipeline::resolve_asar_path(req.asar_arg.as_deref())?;
+                    pipeline::apply_patch(&asar_path, &req.opts, &rec, false, log)?;
+                    Ok(())
+                });
+            }
             Focus::Restore => {
-                let mut args = vec!["--restore".to_string()];
-                if !self.asar.trim().is_empty() {
-                    args.push("--asar".to_string());
-                    args.push(self.asar.trim().to_string());
-                }
-                self.spawn_task("Откат", args, false);
+                let asar_opt = self.custom_asar_path();
+                let preview = match &asar_opt {
+                    Some(p) => format!("tgc-patch --restore --asar {}", p.display()),
+                    None => "tgc-patch --restore".to_string(),
+                };
+                self.spawn_worker("Откат", preview, move |log| {
+                    let asar_path = pipeline::resolve_asar_path(asar_opt.as_deref())?;
+                    pipeline::restore_backup(&asar_path, true, log)
+                });
             }
             Focus::ClearCache => {
-                self.spawn_task("Очистка кэша", vec!["--clear-cache".to_string()], false);
+                self.spawn_worker("Очистка кэша", "tgc-patch --clear-cache".to_string(), |log| {
+                    pipeline::clear_cache(log)
+                });
             }
             Focus::Shortcut => {
-                let mut args = vec!["--shortcut".to_string()];
-                if !self.asar.trim().is_empty() {
-                    args.push("--asar".to_string());
-                    args.push(self.asar.trim().to_string());
-                }
-                self.spawn_task("Ярлык", args, false);
+                let asar_opt = self.custom_asar_path();
+                let preview = match &asar_opt {
+                    Some(p) => format!("tgc-patch --shortcut --asar {}", p.display()),
+                    None => "tgc-patch --shortcut".to_string(),
+                };
+                self.spawn_worker("Ярлык", preview, move |log| {
+                    let asar_path = pipeline::resolve_asar_path(asar_opt.as_deref())?;
+                    let p = platform::create_direct_shortcut(&asar_path)?;
+                    log(&format!("[OK] Created direct shortcut: {}", p.display()));
+                    Ok(())
+                });
             }
             Focus::UpdateBtn => {
                 if self.update_available.is_some() {
-                    self.spawn_task("Обновление", vec!["--update".to_string()], false);
+                    self.spawn_worker("Обновление", "tgc-patch --update".to_string(), |log| {
+                        match updater::perform_update(log)? {
+                            Some(_) => Ok(()),
+                            None => {
+                                log(&format!("[OK] Already up to date: v{}", crate::VERSION));
+                                Ok(())
+                            }
+                        }
+                    });
                 }
             }
             Focus::TabBtn(t) => self.switch_tab(t),
@@ -584,15 +617,4 @@ impl App {
         }
         false
     }
-}
-
-fn lossy_lines<R: Read>(r: R) -> impl Iterator<Item = String> {
-    let mut rd = BufReader::new(r);
-    std::iter::from_fn(move || {
-        let mut buf = Vec::new();
-        match rd.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(String::from_utf8_lossy(&buf).trim_end().to_string()),
-        }
-    })
 }

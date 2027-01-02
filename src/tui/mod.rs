@@ -2,8 +2,8 @@
 //! - Windows (7–11, 32/64-bit): universal 16-color `WriteConsoleOutputW` + `ReadConsoleInputW`
 //!   (no VT100/ANSI dependency, works identically on legacy conhost and Windows Terminal).
 //! - macOS / Unix: `termios` + ANSI (256-color / truecolor diff) + SGR mouse.
-//! Patch logic stays in CLI mode: every action re-launches this executable with
-//! matching flags and streams stdout/stderr into the live log area.
+//! Actions invoke `pipeline::*`, `platform::*`, and `updater::*` directly on a background
+//! thread, streaming log lines and structured status reports over an `mpsc` channel.
 
 mod app;
 mod canvas;
@@ -202,6 +202,76 @@ mod tests {
         assert_eq!(truncate_chars("Привет мир", 6), "Приве…");
         let lines = wrap_chars("один два три четыре пять", 10, 4);
         assert!(lines.len() >= 2);
+    }
+
+    #[test]
+    fn apply_status_report_syncs_state_and_toggles() {
+        use crate::pipeline::StatusReport;
+        use std::path::PathBuf;
+
+        let mut app = App::new();
+        let make_report = |patched: bool, args: Option<Vec<String>>, err: Option<String>| StatusReport {
+            asar_path: PathBuf::from("app.asar"),
+            asar_size: Some(1_048_576),
+            inspect_error: err,
+            tgc_version: "1.28.2".to_string(),
+            patched,
+            applied_args: args,
+            gpu_profile: "GPU-perf",
+            http2: true,
+            auto_priority: true,
+            scale_1: true,
+            lite_drones: true,
+            fix_swf_timers: true,
+            mute_notifs: Vec::new(),
+            editable_transfer: false,
+            bak_path: PathBuf::from("app.asar.bak"),
+            bak_size: None,
+            mms_path: None,
+            mms_exists: false,
+            cache_dir: None,
+            cache_files: 0,
+            cache_bytes: 0,
+        };
+
+        assert!(app.apply_status_report(Ok(make_report(
+            true,
+            Some(vec!["--no-slim".to_string(), "--editable-transfer".to_string()]),
+            None,
+        ))));
+        assert_eq!(app.tgc_version.as_deref(), Some("1.28.2"));
+        assert!(matches!(app.patch_state, PatchState::Patched));
+        let slim_idx = OPTS.iter().position(|o| o.flag_when_off == "--no-slim").unwrap();
+        let et_idx = OPTS.iter().position(|o| o.flag_when_on == "--editable-transfer").unwrap();
+        assert!(!app.enabled[slim_idx]);
+        assert!(app.enabled[et_idx]);
+
+        assert!(app.apply_status_report(Ok(make_report(false, None, None))));
+        assert!(matches!(app.patch_state, PatchState::Unpatched));
+        assert!(app.applied.is_none());
+
+        assert!(app.apply_status_report(Ok(make_report(
+            false,
+            None,
+            Some("bad asar".to_string()),
+        ))));
+        assert!(matches!(app.patch_state, PatchState::Unknown));
+
+        assert!(!app.apply_status_report(Err("not found".to_string())));
+        assert!(matches!(app.patch_state, PatchState::NotFound));
+    }
+
+    #[test]
+    fn tui_patch_args_parse_cleanly_via_cli() {
+        let mut app = App::new();
+        let et_idx = OPTS.iter().position(|o| o.flag_when_on == "--editable-transfer").unwrap();
+        app.enabled[et_idx] = true;
+        app.asar = "custom/app.asar".to_string();
+        let mut argv = vec!["tgc-patch".to_string()];
+        argv.extend(app.patch_args());
+        let req = crate::cli::parse_args(&argv);
+        assert!(req.opts.editable_transfer);
+        assert_eq!(req.asar_arg, Some(std::path::PathBuf::from("custom/app.asar")));
     }
 
     #[cfg(windows)]

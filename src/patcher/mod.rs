@@ -44,7 +44,12 @@ mod tests {
     fn compressed_js_templates_decompress_cleanly() {
         let opts = PatchOptions::default();
         let rp = assets::decompress_lzss(assets::REIMPLEMENT_PROTOCOLS_LZSS);
-        assert!(rp.starts_with("/* TGC_TURBO_PATCH_PROTO */"));
+        assert!(rp.starts_with(
+            "/* TGC_TURBO_PATCH_PROTO */\nconst { reimplementProtocols, turboSchedulePriorityBoost } = (function () {"
+        ));
+        assert!(rp.contains("'use strict';"));
+        assert!(rp.contains("global.__turboClearCache = turboClearCacheNow;"));
+        assert!(rp.trim_end().ends_with("})();"));
         assert!(rp.contains("__TURBO_USE_HTTP2__"));
         assert!(rp.contains("__TURBO_FIX_SWF_TIMERS__"));
         assert!(rp.contains("__TURBO_MUTE_NOTIFS__"));

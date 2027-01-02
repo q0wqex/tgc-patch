@@ -13,7 +13,7 @@ function getRuntimeParts() {
     return files;
 }
 
-function loadRuntime(opts) {
+function readSubstitutedRuntimeBody(opts) {
     const o = Object.assign({
         http2: true,
         autoPrio: true,
@@ -28,8 +28,9 @@ function loadRuntime(opts) {
     }, opts || {});
 
     const parts = getRuntimeParts();
-    let src = parts.map((f) => fs.readFileSync(path.join(RUNTIME_DIR, f), 'utf8').replace(/\r\n/g, '\n')).join('\n');
-    src = src
+    return parts
+        .map((f) => fs.readFileSync(path.join(RUNTIME_DIR, f), 'utf8').replace(/\r\n/g, '\n'))
+        .join('\n')
         .replace(/__TURBO_USE_HTTP2__/g, String(o.http2))
         .replace(/__TURBO_AUTO_PRIO__/g, String(o.autoPrio))
         .replace(/__TURBO_LITE_DRONES__/g, String(o.liteDrones))
@@ -37,18 +38,21 @@ function loadRuntime(opts) {
         .replace(/__TURBO_MUTE_NOTIFS__/g, JSON.stringify(o.muteNotifs))
         .replace(/__TURBO_EDITABLE_TRANSFER__/g, String(o.editableTransfer))
         .replace(/__TURBO_VK_FRIENDS_TOKEN__/g, String(o.vkFriendsToken));
+}
 
+function createSandbox(timerStubs) {
+    const noopTimer = () => ({ unref() {} });
     const sandbox = {
         Buffer,
         console,
         process: { env: {}, platform: 'win32', versions: { node: '12.0.0' }, execPath: 'node' },
         global: {},
         __dirname: __dirname,
-        setTimeout,
-        clearTimeout,
-        setInterval,
-        clearInterval,
-        fs: { existsSync: () => false, mkdirSync: () => {}, readdirSync: () => [] },
+        setTimeout: timerStubs ? noopTimer : setTimeout,
+        clearTimeout: timerStubs ? () => {} : clearTimeout,
+        setInterval: timerStubs ? noopTimer : setInterval,
+        clearInterval: timerStubs ? () => {} : clearInterval,
+        fs: { existsSync: () => false, mkdirSync: () => {}, readdirSync: () => [], rmdirSync: () => {} },
         path,
         URL: { parse: () => ({}) },
         https: { Agent: function () {}, request: () => ({ on: () => ({}), end: () => {} }) },
@@ -56,6 +60,8 @@ function loadRuntime(opts) {
         log: { info: () => {}, warn: () => {}, error: () => {} },
         app: {
             getPath: () => __dirname,
+            on: () => {},
+            getAppMetrics: () => [],
             commandLine: { hasSwitch: () => false, getSwitchValue: () => '' },
         },
         protocol: { interceptStreamProtocol: () => {} },
@@ -69,8 +75,26 @@ function loadRuntime(opts) {
     };
     sandbox.global = sandbox;
     vm.createContext(sandbox);
-    vm.runInContext(src, sandbox, { filename: 'tgc-runtime-bundle.js' });
     return sandbox;
+}
+
+function loadRuntime(opts) {
+    const body = readSubstitutedRuntimeBody(opts);
+    const src =
+        "const __rt = (function () {\n'use strict';\n" +
+        body +
+        "\nreturn {\n" +
+        "    turboParseAbc,\n" +
+        "    turboWalkAbcOps,\n" +
+        "    turboPatchAbcTimers,\n" +
+        "    turboPatchAbcAvatarCache,\n" +
+        "    turboPatchAbcHideInfoNotifs,\n" +
+        "    turboPatchAbcEditableTransfer,\n" +
+        "    reimplementProtocols,\n" +
+        "    turboSchedulePriorityBoost\n" +
+        "};\n})();\n__rt;";
+    const sandbox = createSandbox(false);
+    return vm.runInContext(src, sandbox, { filename: 'tgc-runtime-bundle.js' });
 }
 
 // ============================================================================
@@ -655,5 +679,49 @@ function testNotifsMultinameKind9() {
     console.log('notifs_multiname_kind9_test OK');
 }
 
+function testRuntimeIsolation() {
+    const body = readSubstitutedRuntimeBody();
+    const src =
+        "/* TGC_TURBO_PATCH_PROTO */\n" +
+        "const { reimplementProtocols, turboSchedulePriorityBoost } = (function () {\n" +
+        "'use strict';\n" +
+        body +
+        "\nglobal.__turboClearCache = turboClearCacheNow;\n" +
+        "return {\n" +
+        "    reimplementProtocols: reimplementProtocols,\n" +
+        "    turboSchedulePriorityBoost: turboSchedulePriorityBoost\n" +
+        "};\n})();\n";
+    const sandbox = createSandbox(true);
+    vm.runInContext(src, sandbox, { filename: 'tgc-runtime-iife.js' });
+
+    assert.strictEqual(vm.runInContext('typeof reimplementProtocols', sandbox), 'function');
+    assert.strictEqual(vm.runInContext('typeof turboSchedulePriorityBoost', sandbox), 'function');
+    assert.strictEqual(typeof sandbox.global.__turboClearCache, 'function');
+
+    const leaked = [
+        'turboParseAbc',
+        'turboWalkAbcOps',
+        'turboPatchAbcTimers',
+        'turboPatchAbcAvatarCache',
+        'turboPatchAbcHideInfoNotifs',
+        'turboPatchAbcEditableTransfer',
+        'turboStats',
+        'turboCacheIndex',
+        'turboClearCacheNow',
+        'TURBO_USE_HTTP2',
+    ];
+    for (const sym of leaked) {
+        assert.strictEqual(
+            vm.runInContext('typeof ' + sym, sandbox),
+            'undefined',
+            'internal symbol leaked from IIFE: ' + sym
+        );
+    }
+
+    vm.runInContext('reimplementProtocols(); turboSchedulePriorityBoost(); global.__turboClearCache();', sandbox);
+    console.log('runtime_isolation_test OK');
+}
+
 runSuite();
 testNotifsMultinameKind9();
+testRuntimeIsolation();

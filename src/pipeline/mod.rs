@@ -1,7 +1,11 @@
+pub mod steps;
+
+pub use steps::{run_phase, PatchContext, StepPhase, StepReport, ALL_STEPS};
+
 use crate::asar::AsarArchive;
 use crate::json;
 use crate::options::PatchOptions;
-use crate::{patcher, platform};
+use crate::{patcher, platform, VERSION};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +32,20 @@ pub struct StatusReport {
     pub cache_dir: Option<PathBuf>,
     pub cache_files: usize,
     pub cache_bytes: u64,
+}
+
+pub fn stdout_log(line: &str) {
+    println!("{line}");
+}
+
+pub fn resolve_asar_path(custom: Option<&Path>) -> Result<PathBuf, String> {
+    match custom.map(Path::to_path_buf).or_else(platform::default_asar_path) {
+        Some(p) if p.is_file() => Ok(p),
+        Some(p) => Err(format!("app.asar not found: {}", p.display())),
+        None => Err(
+            "Could not locate Tortuga Game Club app.asar. Pass --asar <PATH>.".to_string(),
+        ),
+    }
 }
 
 pub fn fmt_mb(bytes: u64) -> String {
@@ -161,37 +179,121 @@ pub fn inspect_status(asar_path: &Path) -> StatusReport {
     report
 }
 
-pub fn clear_cache() -> Result<(), String> {
+pub fn emit_status(report: &StatusReport, log: &mut dyn FnMut(&str)) {
+    log(&format!("=== tgc-patch v{VERSION} — Status ==="));
+    log(&format!("app.asar: {}", report.asar_path.display()));
+    if let Some(size) = report.asar_size {
+        log(&format!("ASAR size: {} MB", fmt_mb(size)));
+    }
+
+    if let Some(e) = &report.inspect_error {
+        log(&format!("Could not inspect app.asar: {e}"));
+    } else {
+        log(&format!("TGC version: {}", report.tgc_version));
+        log(&format!(
+            "Patch state: {}",
+            if report.patched {
+                "PATCHED"
+            } else {
+                "ORIGINAL / UNPATCHED"
+            }
+        ));
+        if report.patched {
+            match &report.applied_args {
+                Some(a) if a.is_empty() => log("Applied args: (none)"),
+                Some(a) => log(&format!("Applied args: {}", a.join(" "))),
+                None => log("Applied args: unknown"),
+            }
+            let notifs_str = if !report.mute_notifs.is_empty() {
+                report.mute_notifs.join(",")
+            } else {
+                "none".to_string()
+            };
+            log(&format!(
+                "  Profile: {} | HTTP/2: {} | Auto-priority: {} | Scale=1: {} | Lite drones: {} | Fix SWF timers: {} | Mute notifs: {} | Editable transfer: {}",
+                report.gpu_profile,
+                report.http2,
+                report.auto_priority,
+                report.scale_1,
+                report.lite_drones,
+                report.fix_swf_timers,
+                notifs_str,
+                report.editable_transfer
+            ));
+        }
+    }
+
+    log(&format!(
+        "Backup: {}",
+        match report.bak_size {
+            Some(sz) => format!("{} ({} MB)", report.bak_path.display(), fmt_mb(sz)),
+            None => "none".to_string(),
+        }
+    ));
+
+    if let Some(mms) = &report.mms_path {
+        log(&format!(
+            "mms.cfg: {}",
+            if report.mms_exists {
+                mms.display().to_string()
+            } else {
+                "not present".to_string()
+            }
+        ));
+    }
+
+    if let Some(cdir) = &report.cache_dir {
+        if cdir.is_dir() {
+            log(&format!(
+                "SwfFastCache: {} ({} files, {} MB)",
+                cdir.display(),
+                report.cache_files,
+                fmt_mb(report.cache_bytes)
+            ));
+        } else {
+            log("SwfFastCache: not created yet");
+        }
+    }
+}
+
+pub fn clear_cache(log: &mut dyn FnMut(&str)) -> Result<(), String> {
     if let Some(cdir) = platform::cache_dir() {
         if cdir.exists() {
             fs::remove_dir_all(&cdir).map_err(|e| format!("Failed to clear cache: {e}"))?;
-            println!("[OK] Cleared cache: {}", cdir.display());
+            log(&format!("[OK] Cleared cache: {}", cdir.display()));
         } else {
-            println!("[INFO] Cache folder does not exist: {}", cdir.display());
+            log(&format!(
+                "[INFO] Cache folder does not exist: {}",
+                cdir.display()
+            ));
         }
     }
     Ok(())
 }
 
-pub fn restore_backup(asar_path: &Path, close_tgc: bool) -> Result<(), String> {
+pub fn restore_backup(
+    asar_path: &Path,
+    close_tgc: bool,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let bak_path = asar_path.with_extension("asar.bak");
     if close_tgc {
-        platform::close_tgc(asar_path);
+        platform::close_tgc(asar_path, log);
     }
     if !bak_path.is_file() {
         return Err(format!("Backup not found: {}", bak_path.display()));
     }
     AsarArchive::check_writable(asar_path)?;
     fs::copy(&bak_path, asar_path).map_err(|e| format!("Failed to restore app.asar: {e}"))?;
-    println!(
+    log(&format!(
         "[OK] Restored {} from {}",
         asar_path.display(),
         bak_path.display()
-    );
-    platform::restore_mms_cfg();
-    platform::restore_windows_gpu_pref(asar_path);
-    platform::resign_macos_bundle(asar_path);
-    println!("Done! Tortuga Game Club is back to original.");
+    ));
+    platform::restore_mms_cfg(log);
+    platform::restore_windows_gpu_pref(asar_path, log);
+    platform::resign_macos_bundle(asar_path, log);
+    log("Done! Tortuga Game Club is back to original.");
     Ok(())
 }
 
@@ -200,14 +302,15 @@ pub fn apply_patch(
     opts: &PatchOptions,
     recorded_args: &[String],
     make_shortcut: bool,
-) -> Result<(), String> {
+    log: &mut dyn FnMut(&str),
+) -> Result<Vec<StepReport>, String> {
     let bak_path = asar_path.with_extension("asar.bak");
     if opts.close_tgc {
-        platform::close_tgc(asar_path);
+        platform::close_tgc(asar_path, log);
     }
 
-    println!("=== tgc-patch v{} ===", crate::VERSION);
-    println!("Target: {}", asar_path.display());
+    log(&format!("=== tgc-patch v{} ===", VERSION));
+    log(&format!("Target: {}", asar_path.display()));
     {
         let disabled = opts.disabled_recommended();
         let extras = opts.extra_summary();
@@ -218,15 +321,19 @@ pub fn apply_patch(
         };
         if disabled.is_empty() {
             if cfg!(target_os = "macos") {
-                println!("[INFO] Preset: recommended (all 8 macOS optimizations enabled){extra}");
+                log(&format!(
+                    "[INFO] Preset: recommended (all 8 macOS optimizations enabled){extra}"
+                ));
             } else {
-                println!("[INFO] Preset: recommended (all 10 optimizations enabled){extra}");
+                log(&format!(
+                    "[INFO] Preset: recommended (all 10 optimizations enabled){extra}"
+                ));
             }
         } else {
-            println!(
+            log(&format!(
                 "[INFO] Preset: recommended minus [{}]{extra}",
                 disabled.join(", ")
-            );
+            ));
         }
     }
 
@@ -238,7 +345,7 @@ pub fn apply_patch(
     if !bak_path.is_file() {
         fs::copy(asar_path, &bak_path)
             .map_err(|e| format!("Failed to create backup {}: {e}", bak_path.display()))?;
-        println!("[OK] Backup created: {}", bak_path.display());
+        log(&format!("[OK] Backup created: {}", bak_path.display()));
     } else {
         let updated_ver = match AsarArchive::open(asar_path) {
             Ok(mut cur_ar) => match cur_ar.read_file("main.js") {
@@ -252,184 +359,45 @@ pub fn apply_patch(
         if let Some(cur_ver) = updated_ver {
             fs::copy(asar_path, &bak_path)
                 .map_err(|e| format!("Failed to refresh backup {}: {e}", bak_path.display()))?;
-            println!(
+            log(&format!(
                 "[INFO] Detected updated/unpatched app.asar (v{cur_ver}) — refreshed app.asar.bak"
-            );
+            ));
         } else {
-            println!(
+            log(&format!(
                 "[INFO] Re-applying patch cleanly from backup: {}",
                 bak_path.display()
-            );
+            ));
         }
     }
 
     let orig_size = fs::metadata(&bak_path).map(|m| m.len()).unwrap_or(0);
     let mut archive = AsarArchive::open(&bak_path)?;
     let tgc_ver = read_tgc_version(&mut archive);
-    println!("[INFO] Tortuga Game Club version: {tgc_ver}");
+    log(&format!("[INFO] Tortuga Game Club version: {tgc_ver}"));
 
     if !opts.dev_skip.is_empty() {
-        println!("[DEV] skipping stages: {}", opts.dev_skip.join(", "));
+        log(&format!(
+            "[DEV] skipping stages: {}",
+            opts.dev_skip.join(", ")
+        ));
     }
 
-    let mut overrides: Vec<(String, Vec<u8>)> = Vec::new();
-
-    // 1) Patch main.js
-    let main_bytes = archive.read_file("main.js")?;
-    let main_src = String::from_utf8_lossy(&main_bytes);
-    let mut patched_main = patcher::patch_main_js(&main_src, opts)?;
-    patched_main.push_str(&patcher::args_marker(recorded_args));
-    overrides.push(("main.js".to_string(), patched_main.into_bytes()));
-    println!(
-        "[OK] Patched main.js (Cache v2 [swf/abz/zip/avatars/SWR/ETag]{}{}{}{}{}{} + {})",
-        if opts.no_http2 { " + h1" } else { " + h2" },
-        if opts.no_auto_priority || cfg!(target_os = "macos") {
-            ""
-        } else {
-            " + auto-prio"
-        },
-        if opts.keep_dpi || cfg!(target_os = "macos") {
-            ""
-        } else {
-            " + scale=1"
-        },
-        if opts.no_lite_drones {
-            ""
-        } else {
-            " + lite-drones"
-        },
-        if opts.no_fix_swf_timers {
-            ""
-        } else {
-            " + fix-swf-timers"
-        },
-        if !opts.mute_notifs.is_empty() {
-            format!(" + mute-notifs({})", opts.mute_notifs.len())
-        } else {
-            String::new()
-        },
-        if cfg!(target_os = "macos") {
-            "Chromium85 macOS-safe flags"
-        } else {
-            "Chromium85 GPU flags"
-        }
-    );
-
-    // 2) Patch js/ipc/IpcController.js
-    if let Some(bytes) = archive.read_file_if_exists("js/ipc/IpcController.js")? {
-        let src = String::from_utf8_lossy(&bytes);
-        let (patched, n) = patcher::patch_ipc_controller(&src, opts);
-        if n > 0 {
-            overrides.push(("js/ipc/IpcController.js".to_string(), patched.into_bytes()));
-            println!(
-                "[OK] Patched js/ipc/IpcController.js (game bgThrottling=false, skip game FCM, quiet IPC logs{})",
-                if opts.keep_launcher {
-                    ""
-                } else {
-                    ", auto-hide launcher"
-                }
-            );
-        }
-    }
-
-    // 3) Patch js/system/updateHandler.js
-    if let Some(bytes) = archive.read_file_if_exists("js/system/updateHandler.js")? {
-        let src = String::from_utf8_lossy(&bytes);
-        let (patched, changed) = patcher::patch_update_handler(&src, opts);
-        if changed {
-            overrides.push((
-                "js/system/updateHandler.js".to_string(),
-                patched.into_bytes(),
-            ));
-            println!("[OK] Patched js/system/updateHandler.js (disabled 6-min update polling)");
-        }
-    }
-
-    // 4) Patch js/bigBrother/BigBrotherController.js
-    if let Some(bytes) = archive.read_file_if_exists("js/bigBrother/BigBrotherController.js")? {
-        let src = String::from_utf8_lossy(&bytes);
-        let (patched, changed) = patcher::patch_big_brother(&src, opts);
-        if changed {
-            overrides.push((
-                "js/bigBrother/BigBrotherController.js".to_string(),
-                patched.into_bytes(),
-            ));
-            println!(
-                "[OK] Patched js/bigBrother/BigBrotherController.js (disabled dead 192.168.3.21 telemetry)"
-            );
-        }
-    }
-
-    // 5) Patch js/net/HttpService.js
-    if let Some(bytes) = archive.read_file_if_exists("js/net/HttpService.js")? {
-        let src = String::from_utf8_lossy(&bytes);
-        let (patched, changed) = patcher::patch_http_service(&src, opts);
-        if changed {
-            overrides.push(("js/net/HttpService.js".to_string(), patched.into_bytes()));
-            println!("[OK] Patched js/net/HttpService.js (O(N) Buffer.concat + resp error handling)");
-        }
-    }
-
-    // 6) Patch js/Logger.js (token redaction)
-    if let Some(bytes) = archive.read_file_if_exists("js/Logger.js")? {
-        let src = String::from_utf8_lossy(&bytes);
-        let (patched, changed) = patcher::patch_logger(&src, opts);
-        if changed {
-            overrides.push(("js/Logger.js".to_string(), patched.into_bytes()));
-            println!("[OK] Patched js/Logger.js (redact live tokens in system.log)");
-        }
-    }
-
-    // 7) Compute optional --slim pruning list
-    let pruned: BTreeSet<String> = if opts.slim {
-        let p = archive.compute_slim_prune_list();
-        if let Some(bytes) = archive.read_file_if_exists("dist/index.html")? {
-            let src = String::from_utf8_lossy(&bytes);
-            let (patched, n) = patcher::patch_index_html_slim(&src, opts);
-            if n > 0 {
-                overrides.push(("dist/index.html".to_string(), patched.into_bytes()));
-                println!("[OK] Patched dist/index.html (removed {n} ES5 nomodule script tags)");
-            }
-        }
-        p
-    } else {
-        BTreeSet::new()
+    let mut ctx = PatchContext {
+        asar_path,
+        archive: Some(&mut archive),
+        opts,
+        recorded_args,
+        make_shortcut,
+        overrides: Vec::new(),
+        pruned: BTreeSet::new(),
     };
 
-    // 8) Patch renderer bundles (mute TGC.log, self-profile & friends cache, VK dual-token)
-    let bundles = archive.find_files_matching(|p| {
-        p.starts_with("dist/main-es") && p.ends_with(".js") && !pruned.contains(p)
-    });
-    for bundle_path in bundles {
-        if let Ok(b) = archive.read_file(&bundle_path) {
-            let src = String::from_utf8_lossy(&b);
-            let (patched, st) = patcher::patch_renderer_bundle(&src, opts);
-            if st.log_muted
-                || st.self_profile_cached
-                || st.friends_cached
-                || st.vk_friends_token
-            {
-                overrides.push((bundle_path.clone(), patched.into_bytes()));
-                let mut tags = Vec::new();
-                if st.log_muted {
-                    tags.push("mute TGC.log".to_string());
-                }
-                if st.self_profile_cached {
-                    tags.push("self-profile local".to_string());
-                }
-                if st.friends_cached {
-                    tags.push("friends 2m cache".to_string());
-                }
-                if st.vk_friends_token {
-                    tags.push("vk dual-token friends".to_string());
-                }
-                println!("[OK] Patched {bundle_path} ({})", tags.join(", "));
-            }
-        }
-    }
+    let mut reports = run_phase(ALL_STEPS, StepPhase::Asar, &mut ctx, log)?;
+    let overrides = ctx.overrides;
+    let pruned = ctx.pruned;
 
     let stats = archive.repack_with_overrides_and_prune(&overrides, &pruned, asar_path)?;
-    println!(
+    log(&format!(
         "[OK] Wrote {} ({} MB -> {} MB | {} files kept, {} pruned | header {} MB)",
         asar_path.display(),
         fmt_mb(orig_size),
@@ -437,23 +405,66 @@ pub fn apply_patch(
         stats.files_kept,
         stats.files_pruned,
         fmt_mb(stats.header_json_bytes as u64)
-    );
+    ));
 
-    if !opts.dev_skip("mms") {
-        platform::apply_mms_cfg(!opts.no_gc_tuning, &opts.dev_mms_drop, &opts.dev_mms_set);
-    }
-    if !opts.dev_skip("gpu-pref") {
-        platform::apply_windows_gpu_pref(asar_path);
-    }
-    platform::resign_macos_bundle(asar_path);
+    let mut sys_ctx = PatchContext {
+        asar_path,
+        archive: None,
+        opts,
+        recorded_args,
+        make_shortcut,
+        overrides,
+        pruned,
+    };
+    reports.extend(run_phase(ALL_STEPS, StepPhase::System, &mut sys_ctx, log)?);
 
-    if make_shortcut {
-        let p = platform::create_direct_shortcut(asar_path)?;
-        println!("[OK] Created direct shortcut: {}", p.display());
-    }
+    log("");
+    log("Done! Launch Tortuga Game Club normally.");
+    log("Tips: --status (inspect), --slim (shrink app.asar), --shortcut (skip launcher), --restore (undo)");
+    Ok(reports)
+}
 
-    println!();
-    println!("Done! Launch Tortuga Game Club normally.");
-    println!("Tips: --status (inspect), --slim (shrink app.asar), --shortcut (skip launcher), --restore (undo)");
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emit_status_formats_patched_and_unpatched_reports() {
+        let mut patched = StatusReport {
+            asar_path: PathBuf::from("app.asar"),
+            asar_size: Some(2 * 1_048_576),
+            inspect_error: None,
+            tgc_version: "1.28.2".to_string(),
+            patched: true,
+            applied_args: Some(vec!["--no-slim".to_string()]),
+            gpu_profile: "GPU-perf",
+            http2: true,
+            auto_priority: true,
+            scale_1: true,
+            lite_drones: true,
+            fix_swf_timers: true,
+            mute_notifs: vec!["login".to_string()],
+            editable_transfer: false,
+            bak_path: PathBuf::from("app.asar.bak"),
+            bak_size: Some(1_048_576),
+            mms_path: None,
+            mms_exists: false,
+            cache_dir: None,
+            cache_files: 0,
+            cache_bytes: 0,
+        };
+        let mut lines = Vec::new();
+        emit_status(&patched, &mut |l| lines.push(l.to_string()));
+        assert!(lines.iter().any(|l| l == "TGC version: 1.28.2"));
+        assert!(lines.iter().any(|l| l == "Patch state: PATCHED"));
+        assert!(lines.iter().any(|l| l == "Applied args: --no-slim"));
+        assert!(lines.iter().any(|l| l.contains("Mute notifs: login")));
+
+        patched.patched = false;
+        patched.applied_args = None;
+        lines.clear();
+        emit_status(&patched, &mut |l| lines.push(l.to_string()));
+        assert!(lines.iter().any(|l| l == "Patch state: ORIGINAL / UNPATCHED"));
+        assert!(!lines.iter().any(|l| l.starts_with("Applied args:")));
+    }
 }
