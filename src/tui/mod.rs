@@ -104,7 +104,9 @@ mod tests {
     use super::app::{App, PatchState};
     use super::canvas::{truncate_chars, wrap_chars, Canvas};
     use crate::options::{Tab, ALL_NOTIF_CATS, ALL_TABS, INFO_ONLY_NOTIF_CATS, OPTS};
+    #[cfg(windows)]
     use super::term;
+    #[cfg(windows)]
     use super::theme::*;
 
 

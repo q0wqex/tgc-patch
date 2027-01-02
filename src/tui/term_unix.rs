@@ -248,3 +248,4 @@ impl Drop for Term {
             let _ = tcsetattr(STDIN_FD, TCSANOW, &self.orig);
         }
     }
+}
