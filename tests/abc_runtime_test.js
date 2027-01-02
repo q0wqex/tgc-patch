@@ -712,6 +712,8 @@ function testRuntimeIsolation() {
         'turboClearCacheNow',
         'TURBO_USE_HTTP2',
         'TURBO_BRIDGE',
+        'turboBridgeAgent',
+        'turboBridgeDestroyAgent',
         'turboBridgeGetPort',
         'turboBridgeProxy',
         'turboBridgeTransformSwf',
@@ -856,6 +858,12 @@ async function testBridgeRuntime() {
         });
 
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        let serverConnections = 0;
+        let lastSock = null;
+        server.on('connection', (sock) => {
+            serverConnections += 1;
+            lastSock = sock;
+        });
         const port = server.address().port;
         fs.writeFileSync(manifestPath, JSON.stringify({ port, pid: process.pid, version: 1 }));
 
@@ -874,8 +882,9 @@ async function testBridgeRuntime() {
         assert.strictEqual(getResp.statusCode, 200);
         const getJson = JSON.parse((await readStreamToBuffer(getResp.data)).toString('utf8'));
         assert.deepStrictEqual(getJson, { ok: true, url: '/api/poll?x=1' });
+        const connBefore = serverConnections;
 
-        // POST forwarding with uploadData
+        // POST forwarding with uploadData (should reuse keep-alive socket)
         const postResp = await new Promise((resolve) =>
             br.turboBridgeProxy({
                 url: 'https://tgc-clicker.local/api/click',
@@ -887,6 +896,27 @@ async function testBridgeRuntime() {
         assert.strictEqual(postResp.statusCode, 200);
         const postJson = JSON.parse((await readStreamToBuffer(postResp.data)).toString('utf8'));
         assert.deepStrictEqual(postJson, { ok: true, body: '{"id":1}', ct: 'application/json' });
+
+        // Second GET should reuse the same keep-alive socket
+        const getResp2 = await new Promise((resolve) =>
+            br.turboBridgeProxy({ url: 'https://tgc-clicker.local/api/poll?x=1', method: 'GET' }, resolve)
+        );
+        assert.strictEqual(getResp2.statusCode, 200);
+        const getJson2 = JSON.parse((await readStreamToBuffer(getResp2.data)).toString('utf8'));
+        assert.deepStrictEqual(getJson2, { ok: true, url: '/api/poll?x=1' });
+        assert.strictEqual(serverConnections, connBefore, 'expected keep-alive socket reuse');
+
+        // Stale keep-alive socket retry
+        if (lastSock && !lastSock.destroyed) {
+            lastSock.destroy();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const retryResp = await new Promise((resolve) =>
+            br.turboBridgeProxy({ url: 'https://tgc-clicker.local/api/poll?x=1', method: 'GET' }, resolve)
+        );
+        assert.strictEqual(retryResp.statusCode, 200);
+        const retryJson = JSON.parse((await readStreamToBuffer(retryResp.data)).toString('utf8'));
+        assert.deepStrictEqual(retryJson, { ok: true, url: '/api/poll?x=1' });
 
         // transformSwf: 200 replaces buffer, 204 keeps original
         const rawSwf = Buffer.from('CWS\x0aORIGINAL_SWF_PAYLOAD_BYTES');
@@ -906,6 +936,8 @@ async function testBridgeRuntime() {
         assert.ok(deadSwf.equals(rawSwf));
 
         // Connection refused -> callback invoked exactly once with rawBuf
+        br.turboBridgeDropCache();
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
         await new Promise((resolve) => server.close(resolve));
         server = null;
         fs.writeFileSync(manifestPath, JSON.stringify({ port, pid: process.pid, version: 1 }));
@@ -920,6 +952,7 @@ async function testBridgeRuntime() {
         assert.ok(refusedSwf.equals(rawSwf));
     } finally {
         if (server) {
+            if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
             await new Promise((resolve) => server.close(resolve));
         }
         try {

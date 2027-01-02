@@ -2,15 +2,25 @@ let turboBridgeHttp = null;
 try {
     turboBridgeHttp = require('http');
 } catch (_) {}
+const turboBridgeAgent = (turboBridgeHttp && turboBridgeHttp.Agent)
+    ? new turboBridgeHttp.Agent({ keepAlive: true, keepAliveMsecs: 15000, maxSockets: 4 })
+    : null;
 
 const TURBO_BRIDGE_CROSSDOMAIN = '<?xml version="1.0"?><!DOCTYPE cross-domain-policy SYSTEM "http://www.adobe.com/xml/dtds/cross-domain-policy.dtd"><cross-domain-policy><site-control permitted-cross-domain-policies="all"/><allow-access-from domain="*" to-ports="*" secure="false"/><allow-http-request-headers-from domain="*" headers="*" secure="false"/></cross-domain-policy>';
 const TURBO_BRIDGE_CACHE_TTL_MS = 2000;
 let turboBridgeCachedPort = 0;
 let turboBridgeCheckedAt = 0;
 
+function turboBridgeDestroyAgent() {
+    if (turboBridgeAgent && typeof turboBridgeAgent.destroy === 'function') {
+        try { turboBridgeAgent.destroy(); } catch (_) {}
+    }
+}
+
 function turboBridgeDropCache() {
     turboBridgeCachedPort = 0;
     turboBridgeCheckedAt = 0;
+    turboBridgeDestroyAgent();
 }
 
 function turboBridgeGetPort(forceFresh) {
@@ -19,10 +29,12 @@ function turboBridgeGetPort(forceFresh) {
     if (!forceFresh && turboBridgeCachedPort > 0 && now - turboBridgeCheckedAt < TURBO_BRIDGE_CACHE_TTL_MS) {
         return turboBridgeCachedPort;
     }
+    const prevPort = turboBridgeCachedPort;
     turboBridgeCheckedAt = now;
     try {
         const manifestPath = path.join(app.getPath('userData'), 'tgc-bridge.json');
         if (!fs.existsSync(manifestPath)) {
+            if (prevPort > 0) turboBridgeDestroyAgent();
             turboBridgeCachedPort = 0;
             return 0;
         }
@@ -30,6 +42,7 @@ function turboBridgeGetPort(forceFresh) {
         const info = JSON.parse(raw);
         const port = info && typeof info.port === 'number' ? Math.floor(info.port) : 0;
         if (port < 1024 || port > 65535) {
+            if (prevPort > 0) turboBridgeDestroyAgent();
             turboBridgeCachedPort = 0;
             return 0;
         }
@@ -39,14 +52,19 @@ function turboBridgeGetPort(forceFresh) {
                 process.kill(pid, 0);
             } catch (e) {
                 if (e && e.code === 'ESRCH') {
+                    if (prevPort > 0) turboBridgeDestroyAgent();
                     turboBridgeCachedPort = 0;
                     return 0;
                 }
             }
         }
+        if (prevPort > 0 && port !== prevPort) {
+            turboBridgeDestroyAgent();
+        }
         turboBridgeCachedPort = port;
         return port;
     } catch (_) {
+        if (prevPort > 0) turboBridgeDestroyAgent();
         turboBridgeCachedPort = 0;
         return 0;
     }
@@ -95,7 +113,7 @@ function turboBridgeProxy(request, safeCb) {
         }
         if (u.pathname === '/crossdomain.xml' || pathAndQuery.split('?')[0] === '/crossdomain.xml') {
             try {
-                const ping = turboBridgeHttp.get({ host: '127.0.0.1', port: port, path: '/crossdomain.xml', timeout: 1000 }, (r) => r.resume());
+                const ping = turboBridgeHttp.get({ host: '127.0.0.1', port: port, path: '/crossdomain.xml', agent: turboBridgeAgent || false, timeout: 1000 }, (r) => r.resume());
                 ping.on('error', () => { turboBridgeDropCache(); });
                 ping.on('timeout', () => { turboBridgeDropCache(); ping.destroy(); });
             } catch (_) {}
@@ -112,37 +130,50 @@ function turboBridgeProxy(request, safeCb) {
             headers['content-type'] = reqCt || 'text/plain; charset=utf-8';
             headers['content-length'] = bodyBuf.length;
         }
-        const req = turboBridgeHttp.request({
-            host: '127.0.0.1',
-            port: port,
-            path: pathAndQuery,
-            method: method,
-            headers: headers,
-            timeout: 2500
-        }, (resp) => {
-            const chunks = [];
-            resp.on('data', (c) => chunks.push(c));
-            resp.on('error', () => {
+        function sendReq(useAgent) {
+            let responded = false;
+            const req = turboBridgeHttp.request({
+                host: '127.0.0.1',
+                port: port,
+                path: pathAndQuery,
+                method: method,
+                headers: headers,
+                agent: useAgent ? turboBridgeAgent : false,
+                timeout: 2500
+            }, (resp) => {
+                responded = true;
+                const chunks = [];
+                resp.on('data', (c) => chunks.push(c));
+                resp.on('error', () => {
+                    turboBridgeDropCache();
+                    turboBridgeReply(safeCb, 200, 'application/json', Buffer.from('{"action":"noop"}'));
+                });
+                resp.on('end', () => {
+                    const buf = Buffer.concat(chunks);
+                    const ct = (resp.headers && resp.headers['content-type']) || 'application/json; charset=utf-8';
+                    turboBridgeReply(safeCb, resp.statusCode || 200, ct, buf);
+                });
+            });
+            req.on('error', () => {
+                if (!responded && useAgent) {
+                    sendReq(false);
+                    return;
+                }
+                if (!responded) {
+                    turboBridgeDropCache();
+                    turboBridgeReply(safeCb, 200, 'application/json', Buffer.from('{"action":"noop"}'));
+                }
+            });
+            req.on('timeout', () => {
+                responded = true;
                 turboBridgeDropCache();
+                req.destroy();
                 turboBridgeReply(safeCb, 200, 'application/json', Buffer.from('{"action":"noop"}'));
             });
-            resp.on('end', () => {
-                const buf = Buffer.concat(chunks);
-                const ct = (resp.headers && resp.headers['content-type']) || 'application/json; charset=utf-8';
-                turboBridgeReply(safeCb, resp.statusCode || 200, ct, buf);
-            });
-        });
-        req.on('error', () => {
-            turboBridgeDropCache();
-            turboBridgeReply(safeCb, 200, 'application/json', Buffer.from('{"action":"noop"}'));
-        });
-        req.on('timeout', () => {
-            turboBridgeDropCache();
-            req.destroy();
-            turboBridgeReply(safeCb, 200, 'application/json', Buffer.from('{"action":"noop"}'));
-        });
-        if (method === 'POST' && bodyBuf.length > 0) req.write(bodyBuf);
-        req.end();
+            if (method === 'POST' && bodyBuf.length > 0) req.write(bodyBuf);
+            req.end();
+        }
+        sendReq(!!turboBridgeAgent);
     } catch (_) {
         turboBridgeReply(safeCb, 200, 'application/json', Buffer.from('{"action":"noop"}'));
     }
@@ -171,6 +202,7 @@ function turboBridgeTransformSwf(rawBuf, rel, cb) {
             path: '/api/transform-swf?rel=' + encodeURIComponent(rel || ''),
             method: 'POST',
             headers: { 'content-type': 'application/octet-stream', 'content-length': rawBuf.length },
+            agent: false,
             timeout: 10000
         }, (resp) => {
             if (resp.statusCode !== 200) {
