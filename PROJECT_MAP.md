@@ -18,7 +18,7 @@
 ### Корень репозитория
 | Файл | Назначение |
 |---|---|
-| [Cargo.toml](Cargo.toml) | Манифест пакета, версия (`0.5.1`), 0 зависимостей, профиль release |
+| [Cargo.toml](Cargo.toml) | Манифест пакета, версия (`0.5.2`), 0 зависимостей, профиль release |
 | [build.rs](build.rs) | Склейка `src/js/runtime/*.js` в строгий IIFE, LZSS-сжатие с roundtrip-проверкой в `OUT_DIR`, встраивание manifest на Windows MSVC |
 | [tgc-patch.exe.manifest](tgc-patch.exe.manifest) | UAC-манифест (`asInvoker` / `MANIFESTUAC:NO`) |
 | [README.md](README.md) | Пользовательская и техническая документация |
