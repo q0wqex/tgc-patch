@@ -100,6 +100,7 @@ const RUNTIME_PARTS: &[&str] = &[
     "34_abc_transfer.js",
     "35_swf_pipeline.js",
     "40_net_cache.js",
+    "45_bridge.js",
     "50_protocol.js",
 ];
 

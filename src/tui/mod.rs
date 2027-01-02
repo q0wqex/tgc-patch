@@ -227,6 +227,7 @@ mod tests {
             fix_swf_timers: true,
             mute_notifs: Vec::new(),
             editable_transfer: false,
+            bridge: false,
             bak_path: PathBuf::from("app.asar.bak"),
             bak_size: None,
             mms_path: None,
@@ -238,15 +239,17 @@ mod tests {
 
         assert!(app.apply_status_report(Ok(make_report(
             true,
-            Some(vec!["--no-slim".to_string(), "--editable-transfer".to_string()]),
+            Some(vec!["--no-slim".to_string(), "--editable-transfer".to_string(), "--bridge".to_string()]),
             None,
         ))));
         assert_eq!(app.tgc_version.as_deref(), Some("1.28.2"));
         assert!(matches!(app.patch_state, PatchState::Patched));
         let slim_idx = OPTS.iter().position(|o| o.flag_when_off == "--no-slim").unwrap();
         let et_idx = OPTS.iter().position(|o| o.flag_when_on == "--editable-transfer").unwrap();
+        let br_idx = OPTS.iter().position(|o| o.flag_when_on == "--bridge").unwrap();
         assert!(!app.enabled[slim_idx]);
         assert!(app.enabled[et_idx]);
+        assert!(app.enabled[br_idx]);
 
         assert!(app.apply_status_report(Ok(make_report(false, None, None))));
         assert!(matches!(app.patch_state, PatchState::Unpatched));
@@ -267,12 +270,15 @@ mod tests {
     fn tui_patch_args_parse_cleanly_via_cli() {
         let mut app = App::new();
         let et_idx = OPTS.iter().position(|o| o.flag_when_on == "--editable-transfer").unwrap();
+        let br_idx = OPTS.iter().position(|o| o.flag_when_on == "--bridge").unwrap();
         app.enabled[et_idx] = true;
+        app.enabled[br_idx] = true;
         app.asar = "custom/app.asar".to_string();
         let mut argv = vec!["tgc-patch".to_string()];
         argv.extend(app.patch_args());
         let req = crate::cli::parse_args(&argv);
         assert!(req.opts.editable_transfer);
+        assert!(req.opts.bridge);
         assert_eq!(req.asar_arg, Some(std::path::PathBuf::from("custom/app.asar")));
     }
 

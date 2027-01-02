@@ -18,7 +18,7 @@
 ### Корень репозитория
 | Файл | Назначение |
 |---|---|
-| [Cargo.toml](Cargo.toml) | Манифест пакета, версия (`0.5.0`), 0 зависимостей, профиль release |
+| [Cargo.toml](Cargo.toml) | Манифест пакета, версия (`0.5.1`), 0 зависимостей, профиль release |
 | [build.rs](build.rs) | Склейка `src/js/runtime/*.js` в строгий IIFE, LZSS-сжатие с roundtrip-проверкой в `OUT_DIR`, встраивание manifest на Windows MSVC |
 | [tgc-patch.exe.manifest](tgc-patch.exe.manifest) | UAC-манифест (`asInvoker` / `MANIFESTUAC:NO`) |
 | [README.md](README.md) | Пользовательская и техническая документация |
@@ -29,7 +29,7 @@
 |---|---|
 | [src/main.rs](src/main.rs) | Точка входа: чистка `.old`, выбор TUI или CLI, пауза при двойном клике |
 | [src/cli.rs](src/cli.rs) | Парсинг аргументов (`parse_args`, `recorded_args`, `CliRequest`), справка (`print_help`), делегирование в `pipeline::*` и `updater::*` через `pipeline::stdout_log` |
-| [src/options.rs](src/options.rs) | Единый источник правды для настроек: `PatchOptions`, `ALL_NOTIF_CATS`, `INFO_ONLY_NOTIF_CATS`, `Tab`, `ALL_TABS`, `OptSpec`, `OPTS` (59 пунктов), `enabled_from_args`, `args_from_enabled`, `tab_counts` |
+| [src/options.rs](src/options.rs) | Единый источник правды для настроек: `PatchOptions`, `ALL_NOTIF_CATS`, `INFO_ONLY_NOTIF_CATS`, `Tab`, `ALL_TABS`, `OptSpec`, `OPTS` (60 пунктов), `enabled_from_args`, `args_from_enabled`, `tab_counts` |
 | [src/pipeline/mod.rs](src/pipeline/mod.rs) | Оркестрация: `StatusReport`, `inspect_status`, `emit_status`, `resolve_asar_path`, `stdout_log`, `clear_cache`, `restore_backup`, `apply_patch` (фаза `Asar` → repack → фаза `System`) |
 | [src/pipeline/steps.rs](src/pipeline/steps.rs) | Унифицированный дескриптор этапов: `StepPhase`, `StepOutcome`, `StepReport`, `PatchContext`, `PatchStep`, `run_phase`, `ALL_STEPS` (13 этапов) |
 | [src/patcher/mod.rs](src/patcher/mod.rs) | Фасад патчера, маркеры `PATCH_MARKER_PREFIX`, `ARGS_MARKER_START`, `args_marker`, `extract_applied_args`, `is_patched_main_js` |
@@ -70,6 +70,7 @@
 | [src/js/runtime/34_abc_transfer.js](src/js/runtime/34_abc_transfer.js) | Редактируемые числовые поля при передаче ресурсов |
 | [src/js/runtime/35_swf_pipeline.js](src/js/runtime/35_swf_pipeline.js) | Связка SWF-патчей (`pnz-city`, `VipDrone.swf`) |
 | [src/js/runtime/40_net_cache.js](src/js/runtime/40_net_cache.js) | HTTP/2 с fallback на HTTP/1.1, SWR-ревалидация, дедупликация, стриминг на диск |
+| [src/js/runtime/45_bridge.js](src/js/runtime/45_bridge.js) | Опциональный мост (`--bridge`) для внешних тулз (`tgc-clicker`) через `tgc-bridge.json` |
 | [src/js/runtime/50_protocol.js](src/js/runtime/50_protocol.js) | `reimplementProtocols()` — перехват `https` через `protocol.interceptStreamProtocol` |
 
 ### Тесты (`tests/`)
@@ -120,7 +121,7 @@
   })();
   ```
 - **Экспортируются наружу только**: `reimplementProtocols`, `turboSchedulePriorityBoost`, `global.__turboClearCache`. Внутренние хелперы не утекают в область видимости `main.js`.
-- **Инварианты для `pipeline::inspect_status` и тестов**: не переименовывать строки `TURBO_USE_HTTP2 = __TURBO_USE_HTTP2__`, `TURBO_AUTO_PRIO = __TURBO_AUTO_PRIO__`, `TURBO_LITE_DRONES = __TURBO_LITE_DRONES__`, `TURBO_FIX_SWF_TIMERS = __TURBO_FIX_SWF_TIMERS__`, `TURBO_MUTE_NOTIFS = new Set(__TURBO_MUTE_NOTIFS__)`, `TURBO_EDITABLE_TRANSFER = __TURBO_EDITABLE_TRANSFER__`, `function reimplementProtocols()`.
+- **Инварианты для `pipeline::inspect_status` и тестов**: не переименовывать строки `TURBO_USE_HTTP2 = __TURBO_USE_HTTP2__`, `TURBO_AUTO_PRIO = __TURBO_AUTO_PRIO__`, `TURBO_LITE_DRONES = __TURBO_LITE_DRONES__`, `TURBO_FIX_SWF_TIMERS = __TURBO_FIX_SWF_TIMERS__`, `TURBO_MUTE_NOTIFS = new Set(__TURBO_MUTE_NOTIFS__)`, `TURBO_EDITABLE_TRANSFER = __TURBO_EDITABLE_TRANSFER__`, `TURBO_BRIDGE = __TURBO_BRIDGE__`, `function reimplementProtocols()`.
 
 ---
 

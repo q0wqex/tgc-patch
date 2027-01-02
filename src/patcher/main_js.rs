@@ -101,6 +101,7 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
         } else {
             "false"
         };
+        let bridge_flag = if opts.bridge { "true" } else { "false" };
 
         let body = decompress_lzss(REIMPLEMENT_PROTOCOLS_LZSS)
             .replace("__TURBO_USE_HTTP2__", h2_flag)
@@ -109,7 +110,8 @@ pub fn patch_main_js(src: &str, opts: &PatchOptions) -> Result<String, String> {
             .replace("__TURBO_FIX_SWF_TIMERS__", fix_timers_flag)
             .replace("__TURBO_MUTE_NOTIFS__", &mute_notifs_js)
             .replace("__TURBO_EDITABLE_TRANSFER__", editable_transfer_flag)
-            .replace("__TURBO_VK_FRIENDS_TOKEN__", vk_tok_flag);
+            .replace("__TURBO_VK_FRIENDS_TOKEN__", vk_tok_flag)
+            .replace("__TURBO_BRIDGE__", bridge_flag);
         out.push_str(&body);
     }
 

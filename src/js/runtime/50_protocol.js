@@ -12,12 +12,17 @@ function reimplementProtocols() {
         ', muteNotifs=' + Array.from(TURBO_MUTE_NOTIFS).join(',') +
         ', dpi=' + dpiVal +
         ', vkFriendsToken=' + TURBO_VK_FRIENDS_TOKEN +
+        ', bridge=' + TURBO_BRIDGE +
         ', threadpool=' + (process.env.UV_THREADPOOL_SIZE || 'default')
     );
     const cacheIndex = turboEnsureIndex();
 
     protocol.interceptStreamProtocol('https', (request, callback) => {
         const safeCb = turboMakeOnceCallback(callback);
+        if (turboBridgeIsProxyUrl(request.url)) {
+            turboBridgeProxy(request, safeCb);
+            return;
+        }
         if (request.url.startsWith('https://tgc.el/closeBillingWindow')) {
             IpcController.instance().closeBillingWindow();
             return;

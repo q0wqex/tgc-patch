@@ -53,6 +53,7 @@ mod tests {
         assert!(rp.contains("__TURBO_USE_HTTP2__"));
         assert!(rp.contains("__TURBO_FIX_SWF_TIMERS__"));
         assert!(rp.contains("__TURBO_MUTE_NOTIFS__"));
+        assert!(rp.contains("__TURBO_BRIDGE__"));
         assert!(rp.contains("turboPatchAbcHideInfoNotifs"));
         assert!(rp.contains("turboFixSwfTimers"));
         assert!(rp.contains("function reimplementProtocols()"));

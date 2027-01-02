@@ -97,6 +97,7 @@ tgc-patch -cli -no-slim -no-dpi
 | `--mute-notifs <LIST>` | *(опц.)* Скрыть выбранные категории уведомлений через запятую (`login,request_sent,invite_result,friend_help,gifts,shop,fortune_jackpot,events_created,vip,clan,social_status,mail_gifts,activities,fun_pranks,pets,rent,craft,fireworks,events_info,moderation,snowballs,rate_limit,misc`) |
 | `--hide-info-notifs` | *(опц.)* Алиас: скрыть 12 безопасных категорий информационных уведомлений (не трогает джекпот, создание событий, кнопки, снежки и модерацию) |
 | `--editable-transfer` | *(опц.)* Разрешить ввод количества цифрами с клавиатуры при передаче ресурсов |
+| `--bridge` | *(опц.)* Включить локальный мост для внешних тулз (`tgc-clicker`) через `tgc-bridge.json` |
 | `--shortcut` | Создать ярлык прямого запуска Аватарии (`app=1`, без окна лаунчера) |
 | `--check-update` | Проверить наличие новой версии на GitHub |
 | `--update` | Скачать и установить новую версию с GitHub (с проверкой SHA-256) |

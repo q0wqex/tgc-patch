@@ -25,6 +25,7 @@ function readSubstitutedRuntimeBody(opts) {
         ],
         editableTransfer: true,
         vkFriendsToken: true,
+        bridge: false,
     }, opts || {});
 
     const parts = getRuntimeParts();
@@ -37,7 +38,8 @@ function readSubstitutedRuntimeBody(opts) {
         .replace(/__TURBO_FIX_SWF_TIMERS__/g, String(o.fixSwfTimers))
         .replace(/__TURBO_MUTE_NOTIFS__/g, JSON.stringify(o.muteNotifs))
         .replace(/__TURBO_EDITABLE_TRANSFER__/g, String(o.editableTransfer))
-        .replace(/__TURBO_VK_FRIENDS_TOKEN__/g, String(o.vkFriendsToken));
+        .replace(/__TURBO_VK_FRIENDS_TOKEN__/g, String(o.vkFriendsToken))
+        .replace(/__TURBO_BRIDGE__/g, String(o.bridge));
 }
 
 function createSandbox(timerStubs) {
@@ -709,6 +711,10 @@ function testRuntimeIsolation() {
         'turboCacheIndex',
         'turboClearCacheNow',
         'TURBO_USE_HTTP2',
+        'TURBO_BRIDGE',
+        'turboBridgeGetPort',
+        'turboBridgeProxy',
+        'turboBridgeTransformSwf',
     ];
     for (const sym of leaked) {
         assert.strictEqual(
@@ -722,6 +728,212 @@ function testRuntimeIsolation() {
     console.log('runtime_isolation_test OK');
 }
 
+function readStreamToBuffer(stream) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        stream.on('data', (c) => chunks.push(c));
+        stream.on('error', reject);
+        stream.on('end', () => resolve(Buffer.concat(chunks)));
+    });
+}
+
+function loadBridgeRuntime(bridgeEnabled, userDataDir) {
+    const http = require('http');
+    const os = require('os');
+    const urlMod = require('url');
+    const { PassThrough } = require('stream');
+    const body = readSubstitutedRuntimeBody({ bridge: bridgeEnabled });
+    const src =
+        "const __br = (function () {\n'use strict';\n" +
+        body +
+        "\nreturn {\n" +
+        "    turboBridgeIsProxyUrl,\n" +
+        "    turboBridgeGetPort,\n" +
+        "    turboBridgeDropCache,\n" +
+        "    turboBridgeProxy,\n" +
+        "    turboBridgeTransformSwf\n" +
+        "};\n})();\n__br;";
+    const sandbox = {
+        Buffer,
+        console,
+        process: {
+            env: {},
+            platform: process.platform,
+            kill: process.kill.bind(process),
+            versions: { node: '12.0.0' },
+            execPath: 'node',
+        },
+        global: {},
+        __dirname: __dirname,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        fs,
+        path,
+        URL: urlMod,
+        https: { Agent: function () {}, request: () => ({ on: () => ({}), end: () => {} }) },
+        PassThrough,
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+        app: {
+            getPath: () => userDataDir || os.tmpdir(),
+            on: () => {},
+            getAppMetrics: () => [],
+            commandLine: { hasSwitch: () => false, getSwitchValue: () => '' },
+        },
+        protocol: { interceptStreamProtocol: () => {} },
+        IpcController: { instance: () => ({ closeBillingWindow: () => {} }) },
+        require: (name) => {
+            if (name === 'os') return os;
+            if (name === 'zlib') return require('zlib');
+            if (name === 'http') return http;
+            if (name === 'http2') return null;
+            return require(name);
+        },
+    };
+    sandbox.global = sandbox;
+    vm.createContext(sandbox);
+    return vm.runInContext(src, sandbox, { filename: 'tgc-bridge-runtime-test.js' });
+}
+
+async function testBridgeRuntime() {
+    const http = require('http');
+    const os = require('os');
+
+    // Disabled bridge: URL detection must stay false
+    const disabled = loadBridgeRuntime(false, os.tmpdir());
+    assert.strictEqual(disabled.turboBridgeIsProxyUrl('https://tgc-clicker.local/api/poll'), false);
+    assert.strictEqual(disabled.turboBridgeIsProxyUrl('https://cdn-sp.tortugasocial.com/__tgc_clicker__/api/poll'), false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tgc-bridge-test-'));
+    const manifestPath = path.join(tmpDir, 'tgc-bridge.json');
+    let server = null;
+    try {
+        const br = loadBridgeRuntime(true, tmpDir);
+        assert.strictEqual(br.turboBridgeIsProxyUrl('https://tgc-clicker.local/api/poll'), true);
+        assert.strictEqual(br.turboBridgeIsProxyUrl('https://tgc-bridge.local/api/ping'), true);
+        assert.strictEqual(br.turboBridgeIsProxyUrl('https://cdn-sp.tortugasocial.com/__tgc_clicker__/api/poll'), true);
+        assert.strictEqual(br.turboBridgeIsProxyUrl('https://cdn-sp.tortugasocial.com/app/__tgc_bridge__/api/poll'), true);
+        assert.strictEqual(br.turboBridgeIsProxyUrl('https://cdn-sp.tortugasocial.com/app/pnz-city_1.swf'), false);
+
+        const transformedPayload = Buffer.from('FWS\x0aTRANSFORMED_SWF_PAYLOAD_BYTES');
+        server = http.createServer((req, res) => {
+            if (req.url === '/crossdomain.xml') {
+                res.writeHead(200, { 'content-type': 'text/x-cross-domain-policy' });
+                res.end('<cross-domain-policy/>');
+                return;
+            }
+            if (req.url === '/api/poll?x=1' && req.method === 'GET') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, url: req.url }));
+                return;
+            }
+            if (req.url === '/api/click' && req.method === 'POST') {
+                const chunks = [];
+                req.on('data', (c) => chunks.push(c));
+                req.on('end', () => {
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({
+                        ok: true,
+                        body: Buffer.concat(chunks).toString('utf8'),
+                        ct: req.headers['content-type'] || '',
+                    }));
+                });
+                return;
+            }
+            if (req.url.startsWith('/api/transform-swf?rel=ok')) {
+                res.writeHead(200, { 'content-type': 'application/octet-stream' });
+                res.end(transformedPayload);
+                return;
+            }
+            if (req.url.startsWith('/api/transform-swf?rel=skip')) {
+                res.writeHead(204);
+                res.end();
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const port = server.address().port;
+        fs.writeFileSync(manifestPath, JSON.stringify({ port, pid: process.pid, version: 1 }));
+
+        // crossdomain.xml
+        const xdResp = await new Promise((resolve) =>
+            br.turboBridgeProxy({ url: 'https://tgc-clicker.local/crossdomain.xml', method: 'GET' }, resolve)
+        );
+        assert.strictEqual(xdResp.statusCode, 200);
+        const xdBody = (await readStreamToBuffer(xdResp.data)).toString('utf8');
+        assert.ok(xdBody.includes('cross-domain-policy'));
+
+        // Nested __tgc_clicker__ path normalization
+        const getResp = await new Promise((resolve) =>
+            br.turboBridgeProxy({ url: 'https://cdn-sp.tortugasocial.com/app/__tgc_clicker__/api/poll?x=1', method: 'GET' }, resolve)
+        );
+        assert.strictEqual(getResp.statusCode, 200);
+        const getJson = JSON.parse((await readStreamToBuffer(getResp.data)).toString('utf8'));
+        assert.deepStrictEqual(getJson, { ok: true, url: '/api/poll?x=1' });
+
+        // POST forwarding with uploadData
+        const postResp = await new Promise((resolve) =>
+            br.turboBridgeProxy({
+                url: 'https://tgc-clicker.local/api/click',
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                uploadData: [{ bytes: Buffer.from('{"id":1}') }],
+            }, resolve)
+        );
+        assert.strictEqual(postResp.statusCode, 200);
+        const postJson = JSON.parse((await readStreamToBuffer(postResp.data)).toString('utf8'));
+        assert.deepStrictEqual(postJson, { ok: true, body: '{"id":1}', ct: 'application/json' });
+
+        // transformSwf: 200 replaces buffer, 204 keeps original
+        const rawSwf = Buffer.from('CWS\x0aORIGINAL_SWF_PAYLOAD_BYTES');
+        const outOk = await new Promise((resolve) => br.turboBridgeTransformSwf(rawSwf, 'ok', resolve));
+        assert.ok(outOk.equals(transformedPayload));
+        const outSkip = await new Promise((resolve) => br.turboBridgeTransformSwf(rawSwf, 'skip', resolve));
+        assert.ok(outSkip.equals(rawSwf));
+
+        // Dead PID in manifest -> port 0, noop reply, pass-through SWF
+        fs.writeFileSync(manifestPath, JSON.stringify({ port, pid: 99999999, version: 1 }));
+        assert.strictEqual(br.turboBridgeGetPort(true), 0);
+        const deadResp = await new Promise((resolve) =>
+            br.turboBridgeProxy({ url: 'https://tgc-clicker.local/api/poll', method: 'GET' }, resolve)
+        );
+        assert.strictEqual((await readStreamToBuffer(deadResp.data)).toString('utf8'), '{"action":"noop"}');
+        const deadSwf = await new Promise((resolve) => br.turboBridgeTransformSwf(rawSwf, 'ok', resolve));
+        assert.ok(deadSwf.equals(rawSwf));
+
+        // Connection refused -> callback invoked exactly once with rawBuf
+        await new Promise((resolve) => server.close(resolve));
+        server = null;
+        fs.writeFileSync(manifestPath, JSON.stringify({ port, pid: process.pid, version: 1 }));
+        let calls = 0;
+        const refusedSwf = await new Promise((resolve) => {
+            br.turboBridgeTransformSwf(rawSwf, 'ok', (buf) => {
+                calls += 1;
+                resolve(buf);
+            });
+        });
+        assert.strictEqual(calls, 1);
+        assert.ok(refusedSwf.equals(rawSwf));
+    } finally {
+        if (server) {
+            await new Promise((resolve) => server.close(resolve));
+        }
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch (_) {}
+    }
+
+    console.log('bridge_runtime_test OK');
+}
+
 runSuite();
 testNotifsMultinameKind9();
 testRuntimeIsolation();
+testBridgeRuntime().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});

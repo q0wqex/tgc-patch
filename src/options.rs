@@ -57,6 +57,7 @@ pub struct PatchOptions {
     pub no_fix_swf_timers: bool,
     pub mute_notifs: BTreeSet<String>,
     pub editable_transfer: bool,
+    pub bridge: bool,
     pub dev_skip: Vec<String>,
     pub dev_mms_drop: Vec<String>,
     pub dev_mms_set: Vec<String>,
@@ -78,6 +79,7 @@ impl Default for PatchOptions {
             no_fix_swf_timers: false,
             mute_notifs: BTreeSet::new(),
             editable_transfer: false,
+            bridge: false,
             dev_skip: Vec::new(),
             dev_mms_drop: Vec::new(),
             dev_mms_set: Vec::new(),
@@ -136,6 +138,9 @@ impl PatchOptions {
         }
         if self.editable_transfer {
             extras.push("editable-transfer".to_string());
+        }
+        if self.bridge {
+            extras.push("bridge".to_string());
         }
         extras
     }
@@ -204,7 +209,7 @@ impl OptSpec {
     }
 }
 
-pub const OPTS: [OptSpec; 59] = [
+pub const OPTS: [OptSpec; 60] = [
     // --- Tab 1: Основное (patcher-level) ---
     OptSpec {
         tab: Tab::Main,
@@ -604,6 +609,17 @@ pub const OPTS: [OptSpec; 59] = [
         flag_when_on: "--editable-transfer",
         notif_cat: "",
     },
+    OptSpec {
+        tab: Tab::Misc,
+        title: "Мост для внешних тулз (Bridge)",
+        desc: "Включает локальный мост для tgc-clicker и других тулз через tgc-bridge.json. Без запущенной тулзы спит (0 мс).",
+        default_on: false,
+        recommended: false,
+        windows_only: false,
+        flag_when_off: "",
+        flag_when_on: "--bridge",
+        notif_cat: "",
+    },
     // --- Tab 4: Уведомления (22 категории, по умолчанию все показываются) ---
     OptSpec {
         tab: Tab::Notifs,
@@ -951,6 +967,7 @@ mod tests {
         assert!(!opts.no_lite_drones);
         assert!(!opts.no_fix_swf_timers);
         assert!(!opts.editable_transfer);
+        assert!(!opts.bridge);
         assert!(opts.mute_notifs.is_empty());
         assert!(opts.disabled_recommended().is_empty());
         assert!(opts.extra_summary().is_empty());
@@ -974,15 +991,26 @@ mod tests {
             en[i] = o.default_on && o.is_supported();
         }
         let et_idx = OPTS.iter().position(|o| o.flag_when_on == "--editable-transfer").unwrap();
+        let br_idx = OPTS.iter().position(|o| o.flag_when_on == "--bridge").unwrap();
         let slim_idx = OPTS.iter().position(|o| o.flag_when_off == "--no-slim").unwrap();
         let jp_idx = OPTS.iter().position(|o| o.notif_cat == "fortune_jackpot").unwrap();
         en[et_idx] = true;
+        en[br_idx] = true;
         en[slim_idx] = false;
         en[jp_idx] = true;
 
         let args = args_from_enabled(&en, "");
-        assert_eq!(args, vec!["--cli", "--no-slim", "--editable-transfer", "--mute-notifs=fortune_jackpot"]);
+        assert_eq!(
+            args,
+            vec!["--cli", "--no-slim", "--editable-transfer", "--bridge", "--mute-notifs=fortune_jackpot"]
+        );
         let back = enabled_from_args(&args);
         assert_eq!(back, en);
+
+        let opts = PatchOptions {
+            bridge: true,
+            ..Default::default()
+        };
+        assert_eq!(opts.extra_summary(), vec!["bridge".to_string()]);
     }
 }

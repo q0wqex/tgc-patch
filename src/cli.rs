@@ -63,6 +63,7 @@ pub fn print_help() {
     println!("                         social_status,mail_gifts,activities,fun_pranks,pets,rent,craft,");
     println!("                         fireworks,events_info,moderation,snowballs,rate_limit,misc)");
     println!("  --editable-transfer    Allow typing numbers directly in resource transfer fields");
+    println!("  --bridge               Enable local bridge for external tools (tgc-clicker) via tgc-bridge.json");
     println!();
     println!("LEGACY ALIASES:");
     println!("  --slim, --close-tgc, --vk-friends-token, --keep-dpi, --keep-wmode,");
@@ -229,6 +230,14 @@ pub fn parse_args(args: &[String]) -> CliRequest {
             }
             "no-editable-transfer" => {
                 req.opts.editable_transfer = false;
+                req.patch_flag_seen = true;
+            }
+            "bridge" => {
+                req.opts.bridge = true;
+                req.patch_flag_seen = true;
+            }
+            "no-bridge" => {
+                req.opts.bridge = false;
                 req.patch_flag_seen = true;
             }
             // Legacy opt-in aliases (kept for backwards compatibility)
@@ -403,7 +412,19 @@ mod tests {
             "path/to/app.asar",
             "--shortcut",
             "--editable-transfer",
+            "--bridge",
         ]));
-        assert_eq!(rec, vec!["--no-slim", "--editable-transfer"]);
+        assert_eq!(rec, vec!["--no-slim", "--editable-transfer", "--bridge"]);
+    }
+
+    #[test]
+    fn parse_bridge_flags() {
+        let on = parse_args(&s(&["tgc-patch", "--cli", "--bridge"]));
+        assert!(on.patch_flag_seen);
+        assert!(on.opts.bridge);
+
+        let off = parse_args(&s(&["tgc-patch", "--cli", "--bridge", "--no-bridge"]));
+        assert!(off.patch_flag_seen);
+        assert!(!off.opts.bridge);
     }
 }

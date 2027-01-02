@@ -25,6 +25,7 @@ pub struct StatusReport {
     pub fix_swf_timers: bool,
     pub mute_notifs: Vec<String>,
     pub editable_transfer: bool,
+    pub bridge: bool,
     pub bak_path: PathBuf,
     pub bak_size: Option<u64>,
     pub mms_path: Option<PathBuf>,
@@ -133,6 +134,7 @@ pub fn inspect_status(asar_path: &Path) -> StatusReport {
         fix_swf_timers: false,
         mute_notifs: Vec::new(),
         editable_transfer: false,
+        bridge: false,
         bak_path,
         bak_size,
         mms_path,
@@ -162,6 +164,7 @@ pub fn inspect_status(asar_path: &Path) -> StatusReport {
                 report.mute_notifs =
                     extract_js_array_items(&main_js, "TURBO_MUTE_NOTIFS = new Set(");
                 report.editable_transfer = main_js.contains("TURBO_EDITABLE_TRANSFER = true");
+                report.bridge = main_js.contains("TURBO_BRIDGE = true");
                 report.gpu_profile = if cfg!(target_os = "macos")
                     && main_js.contains("process.platform !== 'darwin'")
                 {
@@ -210,7 +213,7 @@ pub fn emit_status(report: &StatusReport, log: &mut dyn FnMut(&str)) {
                 "none".to_string()
             };
             log(&format!(
-                "  Profile: {} | HTTP/2: {} | Auto-priority: {} | Scale=1: {} | Lite drones: {} | Fix SWF timers: {} | Mute notifs: {} | Editable transfer: {}",
+                "  Profile: {} | HTTP/2: {} | Auto-priority: {} | Scale=1: {} | Lite drones: {} | Fix SWF timers: {} | Mute notifs: {} | Editable transfer: {} | Bridge: {}",
                 report.gpu_profile,
                 report.http2,
                 report.auto_priority,
@@ -218,7 +221,8 @@ pub fn emit_status(report: &StatusReport, log: &mut dyn FnMut(&str)) {
                 report.lite_drones,
                 report.fix_swf_timers,
                 notifs_str,
-                report.editable_transfer
+                report.editable_transfer,
+                report.bridge
             ));
         }
     }
@@ -445,6 +449,7 @@ mod tests {
             fix_swf_timers: true,
             mute_notifs: vec!["login".to_string()],
             editable_transfer: false,
+            bridge: false,
             bak_path: PathBuf::from("app.asar.bak"),
             bak_size: Some(1_048_576),
             mms_path: None,

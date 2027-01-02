@@ -21,7 +21,7 @@ function turboIsRootStripCandidate(entry) {
 }
 
 function turboIsAvatarCacheCandidate(entry) {
-    if ((!TURBO_FIX_SWF_TIMERS && !TURBO_HIDE_INFO_NOTIFS) || !turboZlib || !entry || !entry.rel) return false;
+    if ((!TURBO_FIX_SWF_TIMERS && !TURBO_HIDE_INFO_NOTIFS && !TURBO_EDITABLE_TRANSFER && !TURBO_BRIDGE) || !turboZlib || !entry || !entry.rel) return false;
     const rel = entry.rel.toLowerCase();
     return rel.indexOf('/app/pnz-city_') >= 0 && rel.endsWith('.swf');
 }

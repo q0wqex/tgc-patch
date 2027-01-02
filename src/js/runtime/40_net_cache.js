@@ -202,16 +202,18 @@ function turboServeFromDisk(entry, size, safeCb, urlStr, reqHeaders) {
                 } else {
                     turboStats.disk += 1;
                 }
-                const mem = new PassThrough();
-                mem.end(finalBuf);
-                safeCb({
-                    statusCode: 200,
-                    headers: {
-                        'content-type': turboMimeFor(entry.file),
-                        'content-length': String(finalBuf.length),
-                        'access-control-allow-origin': '*'
-                    },
-                    data: mem
+                turboBridgeTransformSwf(finalBuf, entry.rel, (outBuf) => {
+                    const mem = new PassThrough();
+                    mem.end(outBuf);
+                    safeCb({
+                        statusCode: 200,
+                        headers: {
+                            'content-type': turboMimeFor(entry.file),
+                            'content-length': String(outBuf.length),
+                            'access-control-allow-origin': '*'
+                        },
+                        data: mem
+                    });
                 });
             });
         });
@@ -772,9 +774,9 @@ function turboStreamAndCache(entry, urlStr, reqHeaders, callback, fallbackSize) 
                                     (res.editableTransfer > 0 ? ' editableTransfer=1' : '') +
                                     ' (' + (Date.now() - t0) + ' ms)'
                                 );
-                                deliver(res.buf);
+                                turboBridgeTransformSwf(res.buf, entry.rel, deliver);
                             } else {
-                                deliver(rawBuf);
+                                turboBridgeTransformSwf(rawBuf, entry.rel, deliver);
                             }
                         });
                         return;

@@ -72,6 +72,10 @@ function turboFixAvatarCacheFromBody(body, ver) {
 }
 
 function turboFixAvatarCacheAsync(rawBuf, cb) {
+    if (!TURBO_FIX_SWF_TIMERS && !TURBO_HIDE_INFO_NOTIFS && !TURBO_EDITABLE_TRANSFER) {
+        cb(null);
+        return;
+    }
     turboInflateSwfBodyAsync(rawBuf, (body, ver) => {
         cb(body ? turboFixAvatarCacheFromBody(body, ver) : null);
     });
